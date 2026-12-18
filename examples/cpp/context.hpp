@@ -4,11 +4,11 @@
 #include <memory>
 
 namespace mooncallback {
-using Context = std::unique_ptr<nn_context, decltype(&nn_release)>;
+using Context = std::unique_ptr<mooncallback_context, decltype(&mooncallback_release)>;
 
 // The caller must keep its reference alive until retain returns.
-inline Context retain(nn_context *borrowed) noexcept {
-  nn_retain(borrowed);
-  return Context(borrowed, nn_release);
+inline Context retain(mooncallback_context *borrowed) noexcept {
+  mooncallback_retain(borrowed);
+  return Context(borrowed, mooncallback_release);
 }
 } // namespace mooncallback

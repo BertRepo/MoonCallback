@@ -8,7 +8,7 @@
 
 /* RawFd takes ownership and reads. Keep the borrowed eventfd poll-only. */
 struct watch {
-  nn_context *ctx;
+  mooncallback_context *ctx;
   int ready, peer;
 };
 
@@ -20,7 +20,7 @@ static void *watch_once(void *arg) {
   do {
     rc = poll(fds, 2, -1);
   } while (rc < 0 && errno == EINTR);
-  nn_release(w.ctx);
+  mooncallback_release(w.ctx);
   /* A half-close on cancellation wakes poll even on an idle inbox. */
   unsigned char ready = rc > 0 && (fds[0].revents & POLLIN);
   while (send(w.peer, &ready, 1, MSG_NOSIGNAL) < 0 && errno == EINTR) {}
@@ -28,21 +28,21 @@ static void *watch_once(void *arg) {
   return NULL;
 }
 
-int nn_async_watch(nn_context *ctx) {
-  int ready = nn_poll_fd(ctx), pair[2];
+int mooncallback_async_watch(mooncallback_context *ctx) {
+  int ready = mooncallback_poll_fd(ctx), pair[2];
   if (ready < 0 || socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC,
                               0, pair) < 0)
     return -1;
   struct watch *w = malloc(sizeof(*w));
   if (w) {
     *w = (struct watch){ctx, ready, pair[1]};
-    nn_retain(ctx);
+    mooncallback_retain(ctx);
     pthread_t tid;
     if (pthread_create(&tid, NULL, watch_once, w) == 0) {
       pthread_detach(tid);
       return pair[0];
     }
-    nn_release(ctx);
+    mooncallback_release(ctx);
     free(w);
   }
   close(pair[0]);
@@ -50,4 +50,4 @@ int nn_async_watch(nn_context *ctx) {
   return -1;
 }
 
-int nn_async_cancel(int fd) { return shutdown(fd, SHUT_WR); }
+int mooncallback_async_cancel(int fd) { return shutdown(fd, SHUT_WR); }

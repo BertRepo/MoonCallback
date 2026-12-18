@@ -171,7 +171,7 @@ pub fn Inbox::cancel_and_discard(
 }
 
 ///|
-// Owner convenience only: foreign producers use nn_post and an acquired C lease.
+// Owner convenience only: foreign producers use mooncallback_post and an acquired C lease.
 pub fn Inbox::post(
   self : Inbox,
   subscription : Subscription,
@@ -416,7 +416,7 @@ pub fn Inbox::acquire_lease(self : Inbox) -> Lease? {
 
 ///|
 /// Acquiring the lease admits this start. A concurrent close after admission
-/// may still cause the producer to receive NN_CLOSED. The context
+/// may still cause the producer to receive MOONCALLBACK_CLOSED. The context
 /// is borrowed until start returns. A producer must retain its own reference
 /// before publishing the pointer to a worker or storing it beyond this call.
 pub fn[T] Inbox::with_producer(

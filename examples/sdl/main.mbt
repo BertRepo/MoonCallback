@@ -8,13 +8,13 @@ extern "C" fn start(
   id : Int32,
   generation : Int32,
   count : Int32,
-) -> Session = "nn_sdl_start"
+) -> Session = "mooncallback_sdl_start"
 
 ///|
-extern "C" fn is_null(session : Session) -> Bool = "nn_is_null"
+extern "C" fn is_null(session : Session) -> Bool = "mooncallback_is_null"
 
 ///|
-extern "C" fn finish(session : Session) -> Int32 = "nn_sdl_finish"
+extern "C" fn finish(session : Session) -> Int32 = "mooncallback_sdl_finish"
 
 ///|
 fn push(
@@ -60,9 +60,9 @@ fn main {
   if count.val != 0 || inbox.stats().unwrap().discarded != 1UL {
     abort("stale SDL event reached replacement")
   }
-  // One extra event must report NN_FULL without waiting for owner progress.
+  // One extra event must report MOONCALLBACK_FULL without waiting for owner progress.
   if push(inbox, subscription, 1001) != 1 {
-    abort("expected SDL producer to report NN_FULL")
+    abort("expected SDL producer to report MOONCALLBACK_FULL")
   }
   ignore(inbox.drain(max_events=1000))
   let stats = inbox.stats().unwrap()

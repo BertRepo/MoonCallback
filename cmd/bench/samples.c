@@ -39,15 +39,15 @@ static uint64_t latency[count], full, start;
 static uint32_t id, generation;
 
 static PRODUCE produce(void *arg) {
-  nn_context *q = arg;
+  mooncallback_context *q = arg;
   for (uint32_t i = 0; i < count; i++) {
     sample s = {0, i, 0};
     for (;;) {
       s.sent = now_ns();
       s.check = i ^ (uint32_t)s.sent ^ (uint32_t)(s.sent >> 32);
-      nn_result r = nn_post(q, id, generation, &s, sizeof s);
-      if (r == NN_ACCEPTED) break;
-      if (r != NN_FULL) abort();
+      mooncallback_result r = mooncallback_post(q, id, generation, &s, sizeof s);
+      if (r == MOONCALLBACK_ACCEPTED) break;
+      if (r != MOONCALLBACK_FULL) abort();
       full++;
 #ifdef _WIN32
       SwitchToThread();
@@ -56,14 +56,14 @@ static PRODUCE produce(void *arg) {
 #endif
     }
   }
-  nn_release(q);
+  mooncallback_release(q);
   return 0;
 }
 
-int32_t nn_bench_begin(nn_context *q, int32_t slot, int32_t gen) {
+int32_t mooncallback_bench_begin(mooncallback_context *q, int32_t slot, int32_t gen) {
   id = slot;
   generation = gen;
-  nn_retain(q);
+  mooncallback_retain(q);
   start = now_ns();
 #ifdef _WIN32
   worker = CreateThread(NULL, 0, produce, q, 0, NULL);
@@ -71,11 +71,11 @@ int32_t nn_bench_begin(nn_context *q, int32_t slot, int32_t gen) {
 #else
   if (!pthread_create(&worker, NULL, produce, q)) return count;
 #endif
-  nn_release(q);
+  mooncallback_release(q);
   return -1;
 }
 
-int32_t nn_bench_record(const unsigned char *data, int32_t len, int32_t seq) {
+int32_t mooncallback_bench_record(const unsigned char *data, int32_t len, int32_t seq) {
   uint64_t end = now_ns();
   sample s;
   if (len != (int32_t)sizeof s || seq < 0 || seq >= count) return 0;
@@ -91,7 +91,7 @@ static int compare(const void *a, const void *b) {
   return (x > y) - (x < y);
 }
 
-void nn_bench_report(uint64_t retries) {
+void mooncallback_bench_report(uint64_t retries) {
 #ifdef _WIN32
   if (WaitForSingleObject(worker, 5000) != WAIT_OBJECT_0 || !CloseHandle(worker)) abort();
 #else

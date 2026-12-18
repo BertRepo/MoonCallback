@@ -8,13 +8,13 @@ extern "C" fn start_raw(
   id : Int32,
   generation : Int32,
   count : Int32,
-) -> Handle = "nn_fixture_start"
+) -> Handle = "mooncallback_fixture_start"
 
 ///|
-extern "C" fn is_null(handle : Handle) -> Bool = "nn_is_null"
+extern "C" fn is_null(handle : Handle) -> Bool = "mooncallback_is_null"
 
 ///|
-extern "C" fn join_raw(handle : Handle) -> Unit = "nn_fixture_join"
+extern "C" fn join_raw(handle : Handle) -> Unit = "mooncallback_fixture_join"
 
 ///|
 pub struct Worker {

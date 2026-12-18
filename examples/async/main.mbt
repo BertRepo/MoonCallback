@@ -1,8 +1,8 @@
 ///|
-extern "C" fn watch(ctx : @notify.Context) -> Int32 = "nn_async_watch"
+extern "C" fn watch(ctx : @notify.Context) -> Int32 = "mooncallback_async_watch"
 
 ///|
-extern "C" fn cancel_watch(fd : Int32) -> Int32 = "nn_async_cancel"
+extern "C" fn cancel_watch(fd : Int32) -> Int32 = "mooncallback_async_cancel"
 
 ///|
 async fn arm(

@@ -15,7 +15,7 @@ struct Worker {
           try {
             if (ready.get()) throw std::runtime_error("sample failure");
             char source[] = {'C', '+', '+'};
-            result = nn_post(ctx.get(), id, gen, source, sizeof(source));
+            result = mooncallback_post(ctx.get(), id, gen, source, sizeof(source));
             // Keep the overwrite observable even in optimized builds.
             for (volatile char &byte : source) byte = 'x';
           } catch (...) {
@@ -25,7 +25,7 @@ struct Worker {
 };
 } // namespace
 
-extern "C" void *nn_cpp_start(nn_context *ctx, int32_t id, int32_t gen) noexcept {
+extern "C" void *mooncallback_cpp_start(mooncallback_context *ctx, int32_t id, int32_t gen) noexcept {
   try {
     return new Worker(mooncallback::retain(ctx), id, gen);
   } catch (...) {
@@ -33,7 +33,7 @@ extern "C" void *nn_cpp_start(nn_context *ctx, int32_t id, int32_t gen) noexcept
   }
 }
 
-extern "C" int32_t nn_cpp_finish(void *handle, int32_t fail) noexcept {
+extern "C" int32_t mooncallback_cpp_finish(void *handle, int32_t fail) noexcept {
   auto *worker = static_cast<Worker *>(handle);
   if (!worker) return -1;
   try {

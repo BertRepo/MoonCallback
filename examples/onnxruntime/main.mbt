@@ -7,23 +7,23 @@ extern "C" fn start(
   context : @notify.Context,
   id : Int32,
   generation : Int32,
-) -> Job = "nn_ort_start"
+) -> Job = "mooncallback_ort_start"
 
 ///|
-extern "C" fn done(job : Job) -> Bool = "nn_ort_done"
+extern "C" fn done(job : Job) -> Bool = "mooncallback_ort_done"
 
 ///|
-extern "C" fn stopped() -> Bool = "nn_ort_stopped"
+extern "C" fn stopped() -> Bool = "mooncallback_ort_stopped"
 
 ///|
 #borrow(data)
-extern "C" fn emit(data : Bytes, length : Int32) -> Unit = "nn_ort_emit"
+extern "C" fn emit(data : Bytes, length : Int32) -> Unit = "mooncallback_ort_emit"
 
 ///|
-extern "C" fn finish(job : Job) -> Int32 = "nn_ort_finish"
+extern "C" fn finish(job : Job) -> Int32 = "mooncallback_ort_finish"
 
 ///|
-extern "C" fn fail_worker() -> Unit = "nn_ort_fail"
+extern "C" fn fail_worker() -> Unit = "mooncallback_ort_fail"
 
 ///|
 fn main {

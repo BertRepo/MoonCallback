@@ -9,7 +9,7 @@ typedef HANDLE thread;
 typedef pthread_t thread;
 #endif
 typedef struct fixture {
-  nn_context *q;
+  mooncallback_context *q;
   uint32_t id, generation;
   int count;
   thread worker;
@@ -27,16 +27,16 @@ static void *produce(void *arg) {
     bytes[1] = (i >> 8) & 255;
     bytes[2] = (i >> 16) & 255;
     bytes[3] = (i >> 24) & 255;
-    nn_post(f->q, f->id, f->generation, bytes, 4);
+    mooncallback_post(f->q, f->id, f->generation, bytes, 4);
   }
-  nn_release(f->q);
+  mooncallback_release(f->q);
 #ifdef _WIN32
   return 0;
 #else
   return NULL;
 #endif
 }
-void *nn_fixture_start(nn_context *q, int id, int generation, int count) {
+void *mooncallback_fixture_start(mooncallback_context *q, int id, int generation, int count) {
   fixture *f = (fixture *)malloc(sizeof(*f));
   if (!f)
     return NULL;
@@ -44,24 +44,24 @@ void *nn_fixture_start(nn_context *q, int id, int generation, int count) {
   f->id = id;
   f->generation = generation;
   f->count = count;
-  nn_retain(q);
+  mooncallback_retain(q);
 #ifdef _WIN32
   f->worker = CreateThread(NULL, 0, produce, f, 0, NULL);
   if (!f->worker) {
-    nn_release(q);
+    mooncallback_release(q);
     free(f);
     return NULL;
   }
 #else
   if (pthread_create(&f->worker, NULL, produce, f)) {
-    nn_release(q);
+    mooncallback_release(q);
     free(f);
     return NULL;
   }
 #endif
   return f;
 }
-void nn_fixture_join(void *p) {
+void mooncallback_fixture_join(void *p) {
   fixture *f = (fixture *)p;
 #ifdef _WIN32
   WaitForSingleObject(f->worker, INFINITE);

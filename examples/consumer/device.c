@@ -12,9 +12,9 @@
 #endif
 
 typedef struct {
-  nn_context *queue;
+  mooncallback_context *queue;
   uint32_t id, generation;
-  nn_result result;
+  mooncallback_result result;
 } batch;
 
 #ifdef _WIN32
@@ -25,22 +25,22 @@ static void *collect(void *arg) {
   batch *b = arg;
   for (unsigned i = 0; i < 2048; ++i) {
     unsigned char sample[4] = {(unsigned char)i, (unsigned char)(i >> 8), 0, 0};
-    b->result = nn_post(b->queue, b->id, b->generation, sample, sizeof sample);
-    if (b->result != NN_ACCEPTED)
+    b->result = mooncallback_post(b->queue, b->id, b->generation, sample, sizeof sample);
+    if (b->result != MOONCALLBACK_ACCEPTED)
       break;
   }
-  nn_release(b->queue);
+  mooncallback_release(b->queue);
   return 0;
 }
 
 /* Join keeps the stack frame live. The worker owns a separate queue reference. */
-int device_sample(nn_context *q, int id, int generation) {
-  batch b = {q, (uint32_t)id, (uint32_t)generation, NN_ACCEPTED};
-  nn_retain(q);
+int device_sample(mooncallback_context *q, int id, int generation) {
+  batch b = {q, (uint32_t)id, (uint32_t)generation, MOONCALLBACK_ACCEPTED};
+  mooncallback_retain(q);
 #ifdef _WIN32
   HANDLE thread = CreateThread(NULL, 0, collect, &b, 0, NULL);
   if (!thread) {
-    nn_release(q);
+    mooncallback_release(q);
     return -1;
   }
   if (WaitForSingleObject(thread, INFINITE) != WAIT_OBJECT_0)
@@ -49,7 +49,7 @@ int device_sample(nn_context *q, int id, int generation) {
 #else
   pthread_t thread;
   if (pthread_create(&thread, NULL, collect, &b)) {
-    nn_release(q);
+    mooncallback_release(q);
     return -1;
   }
   if (pthread_join(thread, NULL))

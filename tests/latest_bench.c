@@ -14,20 +14,20 @@ static double now_ns(void) {
 int main(void) {
   const unsigned rounds = 200000;
   for (unsigned n = 256; n <= 4096; n *= 4) {
-    nn_context *q = nn_create(n, n * 4, 4);
+    mooncallback_context *q = mooncallback_create(n, n * 4, 4);
     CHECK(q);
     for (unsigned i = 0; i < n; ++i)
-      CHECK(nn_post_latest(q, i, 1, &i, 4) == NN_ACCEPTED);
+      CHECK(mooncallback_post_latest(q, i, 1, &i, 4) == MOONCALLBACK_ACCEPTED);
     unsigned seed = 1;
     double start = now_ns();
     for (unsigned i = 0; i < rounds; ++i) {
       seed = seed * 1664525u + 1013904223u;
       unsigned id = (unsigned)(((uint64_t)seed * n) >> 32);
-      CHECK(nn_post_latest(q, id, 1, &i, 4) == NN_ACCEPTED);
+      CHECK(mooncallback_post_latest(q, id, 1, &i, 4) == MOONCALLBACK_ACCEPTED);
     }
     double elapsed = now_ns() - start;
-    CHECK(nn_counter(q, 2) == n && nn_counter(q, 4) == rounds);
+    CHECK(mooncallback_counter(q, 2) == n && mooncallback_counter(q, 4) == rounds);
     printf("%u subscriptions: %.1f ns/update\n", n, elapsed / rounds);
-    nn_release(q);
+    mooncallback_release(q);
   }
 }

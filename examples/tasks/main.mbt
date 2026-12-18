@@ -8,13 +8,13 @@ extern "C" fn start(
   id : Int32,
   gen : Int32,
   divisor : Int32,
-) -> Task = "nn_tasks_start"
+) -> Task = "mooncallback_tasks_start"
 
 ///|
-extern "C" fn poll_task(task : Task) -> Int32 = "nn_tasks_poll"
+extern "C" fn poll_task(task : Task) -> Int32 = "mooncallback_tasks_poll"
 
 ///|
-extern "C" fn finish(task : Task) -> Int32 = "nn_tasks_finish"
+extern "C" fn finish(task : Task) -> Int32 = "mooncallback_tasks_finish"
 
 ///|
 fn decode(data : Bytes) -> Result[Int32, String]? {

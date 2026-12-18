@@ -18,7 +18,7 @@ typedef struct {
   OrtMemoryInfo *memory;
   OrtValue *input, *output;
   float *pixels;
-  nn_context *context;
+  mooncallback_context *context;
   uint32_t id, generation;
   pthread_t owner, callback;
   atomic_int done;
@@ -100,14 +100,14 @@ static void ORT_API_CALL completed(void *opaque, OrtValue **outputs, size_t coun
     fprintf(stderr, "RunAsync failed or output was not 1000 finite float scores\n");
     strcpy(j->payload, "{\"error\":\"ONNX Runtime 推理失败或输出无效\"}");
   }
-  j->post_result = nn_post(j->context, j->id, j->generation, j->payload, strlen(j->payload));
+  j->post_result = mooncallback_post(j->context, j->id, j->generation, j->payload, strlen(j->payload));
   memset(j->payload, 0, sizeof(j->payload));
-  nn_release(j->context);
+  mooncallback_release(j->context);
   /* The owner drains only after this publication. No access to j afterwards. */
   atomic_store_explicit(&j->done, 1, memory_order_release);
 }
 
-void *nn_ort_start(nn_context *ctx, int32_t id, int32_t generation) {
+void *mooncallback_ort_start(mooncallback_context *ctx, int32_t id, int32_t generation) {
   const char *model = getenv("NN_MODEL"), *input = getenv("NN_INPUT");
   const OrtApi *a = OrtGetApiBase()->GetApi(ORT_API_VERSION);
   if (!ctx || !model || !input || !a) {
@@ -143,10 +143,10 @@ void *nn_ort_start(nn_context *ctx, int32_t id, int32_t generation) {
              ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &j->input))) goto error;
   /* ORT borrows both name arrays and value slots until completion. */
   static const char *in[] = {"data"}, *out[] = {"squeezenet0_flatten0_reshape0"};
-  nn_retain(ctx);
+  mooncallback_retain(ctx);
   if (failed(a, a->RunAsync(j->session, NULL, in, (const OrtValue *const *)&j->input,
                             1, out, 1, &j->output, completed, j))) {
-    nn_release(ctx);
+    mooncallback_release(ctx);
     goto error;
   }
   return j;
@@ -155,18 +155,18 @@ error:
   return NULL;
 }
 
-void nn_ort_fail(void) { exit(EXIT_FAILURE); }
+void mooncallback_ort_fail(void) { exit(EXIT_FAILURE); }
 
-int32_t nn_ort_done(job *j) {
+int32_t mooncallback_ort_done(job *j) {
   return !j || atomic_load_explicit(&j->done, memory_order_acquire);
 }
 
-int32_t nn_ort_stopped(void) {
+int32_t mooncallback_ort_stopped(void) {
   const char *path = getenv("NN_STOP");
   return path && access(path, F_OK) == 0;
 }
 
-void nn_ort_emit(moonbit_bytes_t bytes, int32_t length) {
+void mooncallback_ort_emit(moonbit_bytes_t bytes, int32_t length) {
   if (!pthread_equal(owner_thread, pthread_self())) {
     fprintf(stderr, "owner thread violation\n");
     exit(4);
@@ -176,8 +176,8 @@ void nn_ort_emit(moonbit_bytes_t bytes, int32_t length) {
   fflush(stdout);
 }
 
-int32_t nn_ort_finish(job *j) {
-  if (!j || !nn_ort_done(j) || !pthread_equal(j->owner, pthread_self())) return -1;
+int32_t mooncallback_ort_finish(job *j) {
+  if (!j || !mooncallback_ort_done(j) || !pthread_equal(j->owner, pthread_self())) return -1;
   static const char zeros[2048] = {0};
   printf("{\"foreignThread\":%s,\"callbackThread\":%lu,\"ownerThread\":%lu,"
          "\"sourceCleared\":%s,\"inferenceOk\":%s}\n",
@@ -186,7 +186,7 @@ int32_t nn_ort_finish(job *j) {
          j->inference_ok ? "true" : "false");
   fflush(stdout);
   int result = j->post_result;
-  if (result != NN_ACCEPTED) fprintf(stderr, "nn_post rejected result: %d\n", result);
+  if (result != MOONCALLBACK_ACCEPTED) fprintf(stderr, "mooncallback_post rejected result: %d\n", result);
   destroy(j);
   return result;
 }

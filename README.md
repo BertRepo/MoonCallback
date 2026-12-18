@@ -23,7 +23,7 @@ while inbox.wait(0) == 1 {
 }
 ```
 
-示例中的 `sample` 等采样线程退出后才返回。持续运行的应用可以在事件循环中调用 `drain()`，Linux 使用 `nn_poll_fd`，Windows 使用 `nn_wait_handle`。
+示例中的 `sample` 等采样线程退出后才返回。持续运行的应用可以在事件循环中调用 `drain()`，Linux 使用 `mooncallback_poll_fd`，Windows 使用 `mooncallback_wait_handle`。
 
 ## 本地运行
 
@@ -39,8 +39,8 @@ moon -C examples/consumer run . --target native
 
 ## 投递和取消
 
-- `nn_post` 在返回成功前复制数据。队列默认最多存 256 条消息、8 MiB 数据，单条上限 1 MiB。队列满时返回 `NN_FULL`。
-- `nn_post_latest` 替换同一订阅尚未处理的进度。`nn_post_final` 发送完成通知，容量不足时可替换该订阅的进度。仍需检查返回值。
+- `mooncallback_post` 在返回成功前复制数据。队列默认最多存 256 条消息、8 MiB 数据，单条上限 1 MiB。队列满时返回 `MOONCALLBACK_FULL`。
+- `mooncallback_post_latest` 替换同一订阅尚未处理的进度。`mooncallback_post_final` 发送完成通知，容量不足时可替换该订阅的进度。仍需检查返回值。
 - `cancel` 停止派发，`cancel_and_discard` 还会清理该订阅的积压。停止后台任务仍需调用原生库自己的接口。
 
 [Apache-2.0](LICENSE)

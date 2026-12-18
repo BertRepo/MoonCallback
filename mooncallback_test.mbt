@@ -57,7 +57,7 @@ test "with_producer starts only for a live local subscription" {
 }
 
 ///|
-extern "C" fn close_native(ctx : @mooncallback.Context) -> Unit = "nn_close"
+extern "C" fn close_native(ctx : @mooncallback.Context) -> Unit = "mooncallback_close"
 
 ///|
 test "native close stops new work but preserves accepted data" {

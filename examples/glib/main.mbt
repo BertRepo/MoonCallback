@@ -3,10 +3,10 @@
 priv type Batch
 
 ///|
-extern "C" fn start(ctx : @notify.Context, id : Int32, gen : Int32) -> Batch = "nn_glib_start"
+extern "C" fn start(ctx : @notify.Context, id : Int32, gen : Int32) -> Batch = "mooncallback_glib_start"
 
 ///|
-extern "C" fn finish(batch : Batch) -> Int32 = "nn_glib_finish"
+extern "C" fn finish(batch : Batch) -> Int32 = "mooncallback_glib_finish"
 
 ///|
 fn verify(items : Int32) -> Unit {

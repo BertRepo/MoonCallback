@@ -3,10 +3,10 @@
 priv type Worker
 
 ///|
-extern "C" fn start(ctx : @notify.Context, id : Int32, gen : Int32) -> Worker = "nn_cpp_start"
+extern "C" fn start(ctx : @notify.Context, id : Int32, gen : Int32) -> Worker = "mooncallback_cpp_start"
 
 ///|
-extern "C" fn finish(worker : Worker, fail : Bool) -> Int32 = "nn_cpp_finish"
+extern "C" fn finish(worker : Worker, fail : Bool) -> Int32 = "mooncallback_cpp_finish"
 
 ///|
 fn main {
@@ -47,9 +47,9 @@ fn main {
   }
   let last = inbox.with_producer(replacement, start).unwrap()
   if !inbox.dispose() || finish(last, false) != 3 {
-    abort("expected NN_CLOSED after dispose")
+    abort("expected MOONCALLBACK_CLOSED after dispose")
   }
   println(
-    "C++17 std::thread: copy verified, stale discarded, exception caught, NN_CLOSED after dispose",
+    "C++17 std::thread: copy verified, stale discarded, exception caught, MOONCALLBACK_CLOSED after dispose",
   )
 }

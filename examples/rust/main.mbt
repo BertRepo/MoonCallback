@@ -3,10 +3,10 @@
 priv type Worker
 
 ///|
-extern "C" fn start(ctx : @notify.Context, id : Int32, gen : Int32) -> Worker = "nn_rust_start"
+extern "C" fn start(ctx : @notify.Context, id : Int32, gen : Int32) -> Worker = "mooncallback_rust_start"
 
 ///|
-extern "C" fn finish(worker : Worker) -> Int32 = "nn_rust_finish"
+extern "C" fn finish(worker : Worker) -> Int32 = "mooncallback_rust_finish"
 
 ///|
 fn main {
@@ -44,7 +44,7 @@ fn main {
   let disposed = inbox.dispose()
   let late_status = finish(late)
   if !disposed || late_status != 3 {
-    abort("expected NN_CLOSED after dispose")
+    abort("expected MOONCALLBACK_CLOSED after dispose")
   }
   println("Rust std::thread: copied=1 discarded=1 closed=1")
 }

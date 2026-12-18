@@ -31,14 +31,14 @@ typedef pthread_cond_t condition;
 #define lock pthread_mutex_lock
 #define unlock pthread_mutex_unlock
 #endif
-struct nn_event {
-  struct nn_event *next, *prev, *bucket_next;
+struct mooncallback_event {
+  struct mooncallback_event *next, *prev, *bucket_next;
   uint32_t id, generation;
   int latest;
   size_t len;
   /* Payload immediately follows the header in the same allocation. */
 };
-struct nn_context {
+struct mooncallback_context {
   mutex mu;
   condition changed;
 #ifdef _WIN32
@@ -49,15 +49,15 @@ struct nn_context {
   size_t refs, items, bytes, max_items, max_bytes, max_message;
   int closed;
   uint64_t accepted, rejected, coalesced;
-  nn_event *head, *tail;
-  nn_event **progress, *fallback;
+  mooncallback_event *head, *tail;
+  mooncallback_event **progress, *fallback;
   size_t buckets;
 };
-nn_context *nn_create(size_t items, size_t bytes, size_t max_message) {
-  nn_context *q;
+mooncallback_context *mooncallback_create(size_t items, size_t bytes, size_t max_message) {
+  mooncallback_context *q;
   if (!items || !bytes || !max_message)
     return NULL;
-  q = (nn_context *)calloc(1, sizeof(*q));
+  q = (mooncallback_context *)calloc(1, sizeof(*q));
   if (!q)
     return NULL;
 #ifdef _WIN32
@@ -97,7 +97,7 @@ nn_context *nn_create(size_t items, size_t bytes, size_t max_message) {
   q->max_message = max_message;
   return q;
 }
-int nn_is_closed(nn_context *q) {
+int mooncallback_is_closed(mooncallback_context *q) {
   lock(&q->mu);
   int closed = q->closed;
   unlock(&q->mu);
@@ -105,7 +105,7 @@ int nn_is_closed(nn_context *q) {
 }
 /* Admission and close share a linearization point. Do not hold the lock
  * across foreign startup code: it may immediately post or close. */
-int nn_mb_try_retain(nn_context *q) {
+int mooncallback_mb_try_retain(mooncallback_context *q) {
   lock(&q->mu);
   int open = !q->closed;
   if (open)
@@ -113,14 +113,14 @@ int nn_mb_try_retain(nn_context *q) {
   unlock(&q->mu);
   return open;
 }
-void nn_retain(nn_context *q) {
+void mooncallback_retain(mooncallback_context *q) {
   lock(&q->mu);
   q->refs++;
   unlock(&q->mu);
 }
-void nn_release(nn_context *q) {
+void mooncallback_release(mooncallback_context *q) {
   int destroy;
-  nn_event *e, *next;
+  mooncallback_event *e, *next;
   lock(&q->mu);
   destroy = (--q->refs == 0);
   unlock(&q->mu);
@@ -149,7 +149,7 @@ void nn_release(nn_context *q) {
 /* Under mu the signal mirrors (head || closed). Only the queue consumes it.
  * A burst requires at most one signal and one reset, even across drains. */
 #ifdef _WIN32
-void *nn_wait_handle(nn_context *q) {
+void *mooncallback_wait_handle(mooncallback_context *q) {
   lock(&q->mu);
   if (!q->ready)
     q->ready = CreateEventW(NULL, TRUE, q->head || q->closed, NULL);
@@ -158,7 +158,7 @@ void *nn_wait_handle(nn_context *q) {
   return result;
 }
 #elif defined(__linux__)
-int nn_poll_fd(nn_context *q) {
+int mooncallback_poll_fd(mooncallback_context *q) {
   lock(&q->mu);
   if (q->ready < 0)
     q->ready = eventfd(q->head || q->closed, EFD_NONBLOCK | EFD_CLOEXEC);
@@ -167,7 +167,7 @@ int nn_poll_fd(nn_context *q) {
   return result;
 }
 #endif
-static void set_ready(nn_context *q, int ready) {
+static void set_ready(mooncallback_context *q, int ready) {
 #ifdef _WIN32
   if (q->ready) {
     if (ready)
@@ -190,7 +190,7 @@ static void set_ready(nn_context *q, int ready) {
   (void)ready;
 #endif
 }
-static void wake(nn_context *q) {
+static void wake(mooncallback_context *q) {
 #ifdef _WIN32
   WakeAllConditionVariable(&q->changed);
 #else
@@ -199,12 +199,12 @@ static void wake(nn_context *q) {
 }
 /* Only pending progress is indexed. Allocate once on first use, with a
  * single chain as the fallback if the optional bucket array cannot fit. */
-static nn_event **bucket(nn_context *q, uint32_t id) {
+static mooncallback_event **bucket(mooncallback_context *q, uint32_t id) {
   return &q->progress[id % q->buckets];
 }
-static void unlink_event(nn_context *q, nn_event *e) {
+static void unlink_event(mooncallback_context *q, mooncallback_event *e) {
   if (e->latest) {
-    nn_event **link = bucket(q, e->id);
+    mooncallback_event **link = bucket(q, e->id);
     while (*link != e)
       link = &(*link)->bucket_next;
     *link = e->bucket_next;
@@ -222,16 +222,16 @@ static void unlink_event(nn_context *q, nn_event *e) {
 }
 
 enum post_mode { FIFO, LATEST, FINAL };
-static nn_result enqueue(nn_context *q, uint32_t id, uint32_t generation,
+static mooncallback_result enqueue(mooncallback_context *q, uint32_t id, uint32_t generation,
                          const void *data, size_t len, enum post_mode mode) {
-  nn_event *e, *old = NULL;
+  mooncallback_event *e, *old = NULL;
   int was_empty = !q->head;
   if (q->closed)
-    return NN_CLOSED;
+    return MOONCALLBACK_CLOSED;
   if (len && !data)
-    return NN_INVALID;
+    return MOONCALLBACK_INVALID;
   if (len > q->max_message || len > q->max_bytes || len > SIZE_MAX - sizeof(*e))
-    return NN_OVERSIZE;
+    return MOONCALLBACK_OVERSIZE;
   int full = q->items >= q->max_items || len > q->max_bytes - q->bytes;
   if (mode == LATEST && !q->progress) {
     q->buckets = q->max_items < 4096 ? q->max_items : 4096;
@@ -248,12 +248,12 @@ static nn_result enqueue(nn_context *q, uint32_t id, uint32_t generation,
   }
   if ((!old && q->items >= q->max_items) ||
       len > q->max_bytes - q->bytes + (old ? old->len : 0))
-    return NN_FULL;
+    return MOONCALLBACK_FULL;
 
   /* Keep the previous sample until the new one fits and exists. */
-  e = old && old->len == len ? old : (nn_event *)malloc(sizeof(*e) + len);
+  e = old && old->len == len ? old : (mooncallback_event *)malloc(sizeof(*e) + len);
   if (!e)
-    return NN_NOMEM;
+    return MOONCALLBACK_NOMEM;
   if (len)
     memcpy(e + 1, data, len);
   if (old) {
@@ -269,7 +269,7 @@ static nn_result enqueue(nn_context *q, uint32_t id, uint32_t generation,
   e->latest = mode == LATEST;
   e->prev = q->tail;
   if (e->latest) {
-    nn_event **link = bucket(q, id);
+    mooncallback_event **link = bucket(q, id);
     e->bucket_next = *link;
     *link = e;
   }
@@ -285,34 +285,34 @@ static nn_result enqueue(nn_context *q, uint32_t id, uint32_t generation,
     set_ready(q, 1);
     wake(q);
   }
-  return NN_ACCEPTED;
+  return MOONCALLBACK_ACCEPTED;
 }
 
-static nn_result post(nn_context *q, uint32_t id, uint32_t generation,
+static mooncallback_result post(mooncallback_context *q, uint32_t id, uint32_t generation,
                       const void *data, size_t len, enum post_mode mode) {
-  nn_result result;
+  mooncallback_result result;
   lock(&q->mu);
   result = enqueue(q, id, generation, data, len, mode);
-  if (result != NN_ACCEPTED)
+  if (result != MOONCALLBACK_ACCEPTED)
     q->rejected++;
   unlock(&q->mu);
   return result;
 }
 
-nn_result nn_post(nn_context *q, uint32_t id, uint32_t generation,
+mooncallback_result mooncallback_post(mooncallback_context *q, uint32_t id, uint32_t generation,
                   const void *data, size_t len) {
   return post(q, id, generation, data, len, FIFO);
 }
 
-nn_result nn_post_latest(nn_context *q, uint32_t id, uint32_t generation,
+mooncallback_result mooncallback_post_latest(mooncallback_context *q, uint32_t id, uint32_t generation,
                          const void *data, size_t len) {
   return post(q, id, generation, data, len, LATEST);
 }
-nn_result nn_post_final(nn_context *q, uint32_t id, uint32_t generation,
+mooncallback_result mooncallback_post_final(mooncallback_context *q, uint32_t id, uint32_t generation,
                         const void *data, size_t len) {
   return post(q, id, generation, data, len, FINAL);
 }
-void nn_close(nn_context *q) {
+void mooncallback_close(mooncallback_context *q) {
   lock(&q->mu);
   if (!q->closed && !q->head)
     set_ready(q, 1);
@@ -323,7 +323,7 @@ void nn_close(nn_context *q) {
 #ifndef _WIN32
 static void unlock_waiter(void *arg) { pthread_mutex_unlock((mutex *)arg); }
 #endif
-int nn_wait(nn_context *q, int ms) {
+int mooncallback_wait(mooncallback_context *q, int ms) {
   int result, indefinite = ms < 0;
 #ifdef _WIN32
   ULONGLONG deadline = GetTickCount64() + (ms < 0 ? 0 : (ULONGLONG)ms);
@@ -369,8 +369,8 @@ int nn_wait(nn_context *q, int ms) {
   unlock(&q->mu);
   return result;
 }
-nn_event *nn_pop(nn_context *q) {
-  nn_event *e;
+mooncallback_event *mooncallback_pop(mooncallback_context *q) {
+  mooncallback_event *e;
   lock(&q->mu);
   e = q->head;
   if (e) {
@@ -381,14 +381,14 @@ nn_event *nn_pop(nn_context *q) {
   unlock(&q->mu);
   return e;
 }
-uint32_t nn_event_id(nn_event *e) { return e->id; }
-uint32_t nn_event_generation(nn_event *e) { return e->generation; }
-size_t nn_event_length(nn_event *e) { return e->len; }
-const unsigned char *nn_event_data(nn_event *e) {
+uint32_t mooncallback_event_id(mooncallback_event *e) { return e->id; }
+uint32_t mooncallback_event_generation(mooncallback_event *e) { return e->generation; }
+size_t mooncallback_event_length(mooncallback_event *e) { return e->len; }
+const unsigned char *mooncallback_event_data(mooncallback_event *e) {
   return (unsigned char *)(e + 1);
 }
-void nn_event_free(nn_event *e) { free(e); }
-uint64_t nn_counter(nn_context *q, int field) {
+void mooncallback_event_free(mooncallback_event *e) { free(e); }
+uint64_t mooncallback_counter(mooncallback_context *q, int field) {
   uint64_t n;
   lock(&q->mu);
   n = field == 0   ? q->accepted
@@ -400,12 +400,12 @@ uint64_t nn_counter(nn_context *q, int field) {
   return n;
 }
 /* Owner-only scalar FFI helpers avoid exposing platform size_t to MoonBit. */
-nn_context *nn_mb_create(int a, int b, int c) {
-  return a > 0 && b > 0 && c > 0 ? nn_create(a, b, c) : NULL;
+mooncallback_context *mooncallback_mb_create(int a, int b, int c) {
+  return a > 0 && b > 0 && c > 0 ? mooncallback_create(a, b, c) : NULL;
 }
-int nn_is_null(void *p) { return p == NULL; }
-uint64_t nn_mb_discard(nn_context *q, int id, int generation) {
-  nn_event *e, *next;
+int mooncallback_is_null(void *p) { return p == NULL; }
+uint64_t mooncallback_mb_discard(mooncallback_context *q, int id, int generation) {
+  mooncallback_event *e, *next;
   uint64_t removed = 0;
   lock(&q->mu);
   for (e = q->head; e; e = next) {
@@ -421,24 +421,24 @@ uint64_t nn_mb_discard(nn_context *q, int id, int generation) {
   unlock(&q->mu);
   return removed;
 }
-int nn_mb_length(nn_event *e) { return (int)e->len; }
-void nn_mb_copy(nn_event *e, unsigned char *dest) {
+int mooncallback_mb_length(mooncallback_event *e) { return (int)e->len; }
+void mooncallback_mb_copy(mooncallback_event *e, unsigned char *dest) {
   if (e->len)
     memcpy(dest, (unsigned char *)(e + 1), e->len);
 }
-int nn_mb_post(nn_context *q, int id, int generation, const unsigned char *p,
+int mooncallback_mb_post(mooncallback_context *q, int id, int generation, const unsigned char *p,
                int n) {
-  return nn_post(q, id, generation, p, (size_t)n);
+  return mooncallback_post(q, id, generation, p, (size_t)n);
 }
-int nn_mb_post_latest(nn_context *q, int id, int generation, const unsigned char *p,
+int mooncallback_mb_post_latest(mooncallback_context *q, int id, int generation, const unsigned char *p,
                       int n) {
-  return nn_post_latest(q, id, generation, p, (size_t)n);
+  return mooncallback_post_latest(q, id, generation, p, (size_t)n);
 }
-int nn_mb_post_final(nn_context *q, int id, int generation, const unsigned char *p,
+int mooncallback_mb_post_final(mooncallback_context *q, int id, int generation, const unsigned char *p,
                      int n) {
-  return nn_post_final(q, id, generation, p, (size_t)n);
+  return mooncallback_post_final(q, id, generation, p, (size_t)n);
 }
-void nn_mb_snapshot5(nn_context *q, uint64_t *out) {
+void mooncallback_mb_snapshot5(mooncallback_context *q, uint64_t *out) {
   lock(&q->mu);
   out[0] = q->accepted;
   out[1] = q->rejected;

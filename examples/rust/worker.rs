@@ -14,7 +14,11 @@ pub struct Worker {
 
 // SAFETY: with_producer lends a live context for the duration of this call.
 #[no_mangle]
-pub unsafe extern "C" fn nn_rust_start(ctx: *mut c_void, id: u32, generation: u32) -> *mut Worker {
+pub unsafe extern "C" fn mooncallback_rust_start(
+    ctx: *mut c_void,
+    id: u32,
+    generation: u32,
+) -> *mut Worker {
     catch_unwind(|| {
         let owned = Context::retain(ctx);
         let (go, ready) = mpsc::channel();
@@ -39,7 +43,7 @@ pub unsafe extern "C" fn nn_rust_start(ctx: *mut c_void, id: u32, generation: u3
 
 // SAFETY: consume exactly once, including a null result from failed startup.
 #[no_mangle]
-pub unsafe extern "C" fn nn_rust_finish(worker: *mut Worker) -> i32 {
+pub unsafe extern "C" fn mooncallback_rust_finish(worker: *mut Worker) -> i32 {
     // The handle is consumed, so no caller can reuse it after a panic.
     catch_unwind(std::panic::AssertUnwindSafe(move || {
         if worker.is_null() {

@@ -30,7 +30,7 @@ extern "C" fn begin_samples(
   ctx : @notify.Context,
   id : Int32,
   generation : Int32,
-) -> Int32 = "nn_bench_begin"
+) -> Int32 = "mooncallback_bench_begin"
 
 ///|
 #borrow(payload)
@@ -38,10 +38,10 @@ extern "C" fn record_sample(
   payload : Bytes,
   length : Int32,
   seq : Int32,
-) -> Bool = "nn_bench_record"
+) -> Bool = "mooncallback_bench_record"
 
 ///|
-extern "C" fn report_samples(retries : UInt64) -> Unit = "nn_bench_report"
+extern "C" fn report_samples(retries : UInt64) -> Unit = "mooncallback_bench_report"
 
 ///|
 fn measure_callbacks() -> Unit {

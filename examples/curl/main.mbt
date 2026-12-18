@@ -4,7 +4,7 @@ extern "C" fn transfer(
   id : Int32,
   gen : Int32,
   prefer_final : Bool,
-) -> Int32 = "nn_curl_transfer"
+) -> Int32 = "mooncallback_curl_transfer"
 
 ///|
 fn verify(items : Int32, prefer_final : Bool) -> Unit {

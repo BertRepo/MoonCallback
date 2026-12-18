@@ -3,7 +3,7 @@
 #include <stdlib.h>
 
 typedef struct {
-  nn_context *q;
+  mooncallback_context *q;
   uint32_t id, generation, event_type;
   SDL_threadID owner;
   SDL_Thread *thread;
@@ -19,7 +19,7 @@ static int SDLCALL watch(void *arg, SDL_Event *event) {
   }
   /* Encode only the scalar. SDL_Event can contain borrowed pointers. */
   uint32_t code = SDL_SwapLE32((uint32_t)event->user.code);
-  s->status = nn_post(s->q, s->id, s->generation, &code, sizeof code);
+  s->status = mooncallback_post(s->q, s->id, s->generation, &code, sizeof code);
   /* Make the overwrite observable even in optimized builds. */
   *(volatile uint32_t *)&code = UINT32_MAX;
   s->watched++;
@@ -34,7 +34,7 @@ static int SDLCALL worker(void *arg) {
     event.user.code = i;
     if (SDL_PushEvent(&event) != 1) return -1;
     /* This private event's watch runs synchronously on the pushing thread. */
-    if (s->status != NN_ACCEPTED) return s->status;
+    if (s->status != MOONCALLBACK_ACCEPTED) return s->status;
     if (s->watched != i + 1) return -1;
   }
   return 0;
@@ -42,12 +42,12 @@ static int SDLCALL worker(void *arg) {
 
 static void cleanup(session *s) {
   SDL_DelEventWatch(watch, s);
-  nn_release(s->q);
+  mooncallback_release(s->q);
   free(s);
   SDL_QuitSubSystem(SDL_INIT_EVENTS);
 }
 
-void *nn_sdl_start(nn_context *q, int id, int generation, int count) {
+void *mooncallback_sdl_start(mooncallback_context *q, int id, int generation, int count) {
   if (SDL_InitSubSystem(SDL_INIT_EVENTS)) return NULL;
   session *s = calloc(1, sizeof *s);
   if (!s || (s->event_type = SDL_RegisterEvents(1)) == (Uint32)-1) {
@@ -60,7 +60,7 @@ void *nn_sdl_start(nn_context *q, int id, int generation, int count) {
   s->generation = (uint32_t)generation;
   s->owner = SDL_ThreadID();
   s->count = count;
-  nn_retain(q);
+  mooncallback_retain(q);
   SDL_AddEventWatch(watch, s);
   s->thread = SDL_CreateThread(worker, "mooncallback-sdl", s);
   if (!s->thread) {
@@ -70,7 +70,7 @@ void *nn_sdl_start(nn_context *q, int id, int generation, int count) {
   return s;
 }
 
-int nn_sdl_finish(void *arg) {
+int mooncallback_sdl_finish(void *arg) {
   session *s = arg;
   int status;
   SDL_WaitThread(s->thread, &status);

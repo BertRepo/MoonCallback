@@ -1,5 +1,11 @@
 # 原生库接入
 
+## 原生接口升级
+
+ABI v2 将所有导出函数和类型的前缀从 `nn_` 改为 `mooncallback_`，常量从 `NN_` 改为 `MOONCALLBACK_`。请同时更新头文件、FFI 符号和链接的库，重新编译原生适配器。旧二进制不兼容。原有 MoonBit 投递和订阅方法保持不变。
+
+旧 C/C++ 适配器可以在包含 `mooncallback.h` 前定义 `MOONCALLBACK_ENABLE_LEGACY_NAMES` 以过渡。只对该源文件启用，不能与 nanomsg 头文件混用。默认构建不导出旧符号。
+
 ## 从一个空应用接入
 
 把解压的库和应用分别放在 `lib` 和 `app`。在 `app/moon.work` 写入 `members = ["../lib", "."]`。在应用的 `moon.mod` 加入 `import { "mooncallback/mooncallback@0.1.0" }`，在 `moon.pkg` 加入以下声明。
@@ -34,17 +40,17 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bindings-
 
 `Inbox`、订阅、闭包和 `Lease` 都留在创建它们的线程。库没有运行时线程检查。`inbox.with_producer(sub, start)` 检查订阅所属队列、编号、代次和活动状态，随后把 `Context`、编号和代次交给 `start`。返回 `None` 表示没有调用 `start`，`Some` 里的启动结果仍需检查。
 
-C 端在发布上下文给工作线程前调用 `nn_retain`，把三个参数保存在同一份原生状态中。注册失败也要清理。SDK 回调只调用 `nn_post(ctx, id, generation, ptr, len)` 上报数据，返回 `NN_ACCEPTED` 时复制已完成。只复制结构体会保留其中的指针地址，字符串和变长数组要先编码。回调线程不能持有 MoonBit 对象或执行 MoonBit 引用计数操作。
+C 端在发布上下文给工作线程前调用 `mooncallback_retain`，把三个参数保存在同一份原生状态中。注册失败也要清理。SDK 回调只调用 `mooncallback_post(ctx, id, generation, ptr, len)` 上报数据，返回 `MOONCALLBACK_ACCEPTED` 时复制已完成。只复制结构体会保留其中的指针地址，字符串和变长数组要先编码。回调线程不能持有 MoonBit 对象或执行 MoonBit 引用计数操作。
 
 同一个队列按持锁入队的顺序派发。多线程任务可能乱序完成。可以每个任务使用独立订阅，也可以在共享订阅的载荷中携带任务编号。`subscribe_typed` 的解码器返回 `None` 时计入 `decode_errors` 和 `discarded`，处理函数返回 `false` 时计入 `handler_errors` 和 `delivered`。`decode_u32_le` 保留 32 位位模式，返回带符号的 `Int32`。
 
 ## 下载进度和完成通知怎么分开
 
-下载线程连续报告 10%、50%、90%。给每个下载任务分配一个订阅，用 `nn_post_latest` 发送进度，队列里只保留 90%。任务结束后停止发送进度，用 `nn_post` 发送完成通知。给两类消息加类型标记，避免解码时混淆。MoonBit 端对应 `try_post_latest` 和 `try_post`。
+下载线程连续报告 10%、50%、90%。给每个下载任务分配一个订阅，用 `mooncallback_post_latest` 发送进度，队列里只保留 90%。任务结束后停止发送进度，用 `mooncallback_post` 发送完成通知。给两类消息加类型标记，避免解码时混淆。MoonBit 端对应 `try_post_latest` 和 `try_post`。
 
 进度更新在锁内按订阅编号查找索引桶，只替换同一编号和代次的待处理进度，并将新值放到队尾。更新失败保留旧值。普通消息仍逐条排队。`coalesced` 是 `discarded` 中被替换的条数，统计时不要再加一次。若多个线程上报同一任务，最后入队的值可能来自更早的采样，生产方要自行保证顺序。
 
-两个槽可以同时放下一个进度和一条完成通知。只有一个槽时，普通投递可能收到 `NN_FULL`。若完成结果优先，用 `nn_post_final` 或 `try_post_final`。仅当容量不足时，它才尝试用结果替换同一编号、同一代次的待处理进度。替换后仍放不下则保留原消息，返回 `NN_FULL`。该接口不会阻止后续进度。C 端应另外保存传输结果，线程退出后仍能查询。libcurl 的进度回调返回 1 会中止传输，不能直接返回队列状态码。源码中运行 `bash scripts/verify-curl-linux.sh` 可离线重现三种情况。
+两个槽可以同时放下一个进度和一条完成通知。只有一个槽时，普通投递可能收到 `MOONCALLBACK_FULL`。若完成结果优先，用 `mooncallback_post_final` 或 `try_post_final`。仅当容量不足时，它才尝试用结果替换同一编号、同一代次的待处理进度。替换后仍放不下则保留原消息，返回 `MOONCALLBACK_FULL`。该接口不会阻止后续进度。C 端应另外保存传输结果，线程退出后仍能查询。libcurl 的进度回调返回 1 会中止传输，不能直接返回队列状态码。源码中运行 `bash scripts/verify-curl-linux.sh` 可离线重现三种情况。
 
 切换任务时，`cancel` 只撤销订阅。若希望新任务马上使用旧消息占据的容量，调用 `cancel_and_discard`，它会持锁扫描一次并清除该代次的积压。两者都不能阻止 SDK 继续投递。后到消息仍要等 `drain` 清理。
 
@@ -54,11 +60,11 @@ C 端在发布上下文给工作线程前调用 `nn_retain`，把三个参数保
 
 | 返回值 | 调用方处理方式 |
 | --- | --- |
-| `NN_ACCEPTED` | 可以复用原缓冲区。取消或关闭仍可使消息被丢弃。 |
-| `NN_FULL` | 保留原有队列，拒绝本条。可合并进度，或在仍持有数据时稍后重试。 |
-| `NN_OVERSIZE` | 空队列也装不下。缩小载荷或调整容量。 |
-| `NN_CLOSED` | 停止投递，按 SDK 约定回收资源。 |
-| `NN_INVALID` / `NN_NOMEM` | 检查非空载荷的指针，或向调用者报告分配失败。 |
+| `MOONCALLBACK_ACCEPTED` | 可以复用原缓冲区。取消或关闭仍可使消息被丢弃。 |
+| `MOONCALLBACK_FULL` | 保留原有队列，拒绝本条。可合并进度，或在仍持有数据时稍后重试。 |
+| `MOONCALLBACK_OVERSIZE` | 空队列也装不下。缩小载荷或调整容量。 |
+| `MOONCALLBACK_CLOSED` | 停止投递，按 SDK 约定回收资源。 |
+| `MOONCALLBACK_INVALID` / `MOONCALLBACK_NOMEM` | 检查非空载荷的指针，或向调用者报告分配失败。 |
 
 完成消息投递失败时，另存结果码供所属线程检查，避免永远等待。MoonBit 的 `try_post` 只供所属线程使用。跨队列订阅返回 `InvalidPayload`，不会进入 C 层的 `rejected` 统计。同队列已取消的订阅仍可能收到晚到投递，派发时按代次丢弃。每次快照满足 `accepted = pending + delivered + discarded`。
 
@@ -66,19 +72,19 @@ C 端在发布上下文给工作线程前调用 `nn_retain`，把三个参数保
 
 `wait(ms)` 只等待。1 表示有消息，0 表示超时或等待系统出错，-1 表示关闭且已空。负超时会无限等待。`drain(max_events=256, max_bytes=1048576)` 执行派发。正字节预算允许最后一条越界，保证大消息能前进。丢弃也消耗预算，重入返回 `Reentrant`。
 
-宿主已有等待循环时，用 `acquire_lease()` 保持上下文有效。Linux 将 `nn_poll_fd(ctx)` 注册为 `POLLIN`，Windows 把 `nn_wait_handle(ctx)` 加入 `WaitForMultipleObjects`。创建失败分别返回 -1 和 NULL，可退回 `wait`。队列非空或已关闭时持续就绪，分批处理不会漏掉剩余消息。只观察信号，禁止自行读取、复位或关闭。退出时先移除监听，再释放 lease。
+宿主已有等待循环时，用 `acquire_lease()` 保持上下文有效。Linux 将 `mooncallback_poll_fd(ctx)` 注册为 `POLLIN`，Windows 把 `mooncallback_wait_handle(ctx)` 加入 `WaitForMultipleObjects`。创建失败分别返回 -1 和 NULL，可退回 `wait`。队列非空或已关闭时持续就绪，分批处理不会漏掉剩余消息。只观察信号，禁止自行读取、复位或关闭。退出时先移除监听，再释放 lease。
 
-`nn_close` 后无法新增订阅、取得新租约或启动新生产者，已接受的消息仍能用 `drain()` 处理。`with_producer` 在锁内成功取得租约时即获准启动。若此后与关闭并发，启动函数仍可能执行，投递时需处理 `NN_CLOSED`。若使用 pthread 延迟取消，等待锁由库清理，线程持有的引用仍由宿主负责释放。不支持异步强制取消。
+`mooncallback_close` 后无法新增订阅、取得新租约或启动新生产者，已接受的消息仍能用 `drain()` 处理。`with_producer` 在锁内成功取得租约时即获准启动。若此后与关闭并发，启动函数仍可能执行，投递时需处理 `MOONCALLBACK_CLOSED`。若使用 pthread 延迟取消，等待锁由库清理，线程持有的引用仍由宿主负责释放。不支持异步强制取消。
 
 `cancel` 阻止后续派发，底层任务继续运行。解码开始就算进入当前派发，在解码器内 `close()` 仍会完成当前处理。`close()` 取消所有订阅并丢弃积压。注销 SDK 后等所有回调退出，再释放原生状态和引用。所属线程在派发外调用 `dispose()` 释放自己的引用，派发中调用会返回 `false`，需要稍后重试。
 
 | 语言 | 谁负责释放 | 看哪段代码 |
 | --- | --- | --- |
-| C | 线程退出和创建失败路径分别调用 `nn_release` | [采样适配器](../examples/consumer/device.c) |
-| C++17 | `unique_ptr` 携带 `nn_release`，随线程所有权移动。异常在原生侧处理 | [引用封装](../examples/cpp/context.hpp) · [工作线程](../examples/cpp/worker.cpp) · [接收结果](../examples/cpp/main.mbt) |
+| C | 线程退出和创建失败路径分别调用 `mooncallback_release` | [采样适配器](../examples/consumer/device.c) |
+| C++17 | `unique_ptr` 携带 `mooncallback_release`，随线程所有权移动。异常在原生侧处理 | [引用封装](../examples/cpp/context.hpp) · [工作线程](../examples/cpp/worker.cpp) · [接收结果](../examples/cpp/main.mbt) |
 | Rust | `Context` 持有一个引用，在 `Drop` 中释放。仅允许把该引用移动给线程。可展开的 panic 在 Rust 侧处理 | [引用封装](../examples/rust/context.rs) · [工作线程](../examples/rust/worker.rs) · [接收结果](../examples/rust/main.mbt) |
 
-`finish` 接管示例中的工作线程句柄，每个句柄只能交还一次。示例的负值表示启动或线程错误，不能当作队列状态。`NN_ACCEPTED` 只保证入队。`NN_FULL` 可以稍后重试，`NN_OVERSIZE` 要先缩小数据，`NN_CLOSED` 应停止发送。`NN_INVALID` 和 `NN_NOMEM` 分别说明输入不合法、内存分配失败。完成通知未能入队时还要有独立的结果记录，见 [libcurl 示例](../examples/curl/curl_adapter.c)。
+`finish` 接管示例中的工作线程句柄，每个句柄只能交还一次。示例的负值表示启动或线程错误，不能当作队列状态。`MOONCALLBACK_ACCEPTED` 只保证入队。`MOONCALLBACK_FULL` 可以稍后重试，`MOONCALLBACK_OVERSIZE` 要先缩小数据，`MOONCALLBACK_CLOSED` 应停止发送。`MOONCALLBACK_INVALID` 和 `MOONCALLBACK_NOMEM` 分别说明输入不合法、内存分配失败。完成通知未能入队时还要有独立的结果记录，见 [libcurl 示例](../examples/curl/curl_adapter.c)。
 
 ## 测量回调延迟
 

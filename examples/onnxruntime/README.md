@@ -20,7 +20,7 @@ bash examples/onnxruntime/proof.sh
 
 ## 回调为何可以返回
 
-MoonBit owner 用 `inbox.with_producer` 临时借出 context、订阅 ID 和 generation。C 适配器在 `RunAsync` 前调用 `nn_retain`。同步提交失败时由提交方释放这份引用。提交成功后，ORT 线程只访问 C 数据，检查输出的 1000 个 float 分数，计算 softmax 和 top-5，调用 `nn_post` 后清零源缓冲区并释放引用。拒投也会释放。
+MoonBit owner 用 `inbox.with_producer` 临时借出 context、订阅 ID 和 generation。C 适配器在 `RunAsync` 前调用 `mooncallback_retain`。同步提交失败时由提交方释放这份引用。提交成功后，ORT 线程只访问 C 数据，检查输出的 1000 个 float 分数，计算 softmax 和 top-5，调用 `mooncallback_post` 后清零源缓冲区并释放引用。拒投也会释放。
 
 名称数组、输入和输出槽、像素及会话都跨异步调用存活。每个进程只处理一张图，owner 等到回调发布完成标志后才调用 `drain`。此时原缓冲区已经清零，handler 仍能读到完整 JSON。C 输出函数用 `pthread_equal` 检查 handler 所在线程。最后 owner 释放 SDK 资源并销毁 inbox。回调诊断和派发摘要分别输出，取消时没有分类结果行。
 

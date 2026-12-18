@@ -8,12 +8,12 @@
 #include <time.h>
 
 typedef struct {
-  nn_context *ctx;
+  mooncallback_context *ctx;
   uint32_t id, generation;
   int divisor;
   pthread_t thread;
   sem_t gate;
-  nn_result status;
+  mooncallback_result status;
 } Task;
 
 static void *divide(void *arg) {
@@ -27,23 +27,23 @@ static void *divide(void *arg) {
   while (sem_timedwait(&task->gate, &deadline)) {
     if (errno != EINTR) return NULL;
   }
-  task->status = nn_post(task->ctx, task->id, task->generation,
+  task->status = mooncallback_post(task->ctx, task->id, task->generation,
                          result, sizeof result);
   return NULL;
 }
 
-Task *nn_tasks_start(nn_context *ctx, int32_t id, int32_t gen, int32_t divisor) {
+Task *mooncallback_tasks_start(mooncallback_context *ctx, int32_t id, int32_t gen, int32_t divisor) {
   Task *task = malloc(sizeof *task);
   if (!task) return NULL;
   *task = (Task){.ctx = ctx, .id = id, .generation = gen,
-                 .divisor = divisor, .status = NN_INVALID};
+                 .divisor = divisor, .status = MOONCALLBACK_INVALID};
   if (sem_init(&task->gate, 0, 0)) {
     free(task);
     return NULL;
   }
-  nn_retain(ctx);
+  mooncallback_retain(ctx);
   if (pthread_create(&task->thread, NULL, divide, task)) {
-    nn_release(ctx);
+    mooncallback_release(ctx);
     sem_destroy(&task->gate);
     free(task);
     return NULL;
@@ -51,20 +51,20 @@ Task *nn_tasks_start(nn_context *ctx, int32_t id, int32_t gen, int32_t divisor) 
   return task;
 }
 
-int nn_tasks_poll(Task *task) {
+int mooncallback_tasks_poll(Task *task) {
   if (!task) return 0;
-  struct pollfd fd = {.fd = nn_poll_fd(task->ctx), .events = POLLIN};
+  struct pollfd fd = {.fd = mooncallback_poll_fd(task->ctx), .events = POLLIN};
   if (fd.fd < 0 || sem_post(&task->gate)) return 0;
   return poll(&fd, 1, 2000) == 1 && fd.revents == POLLIN;
 }
 
-int nn_tasks_finish(Task *task) {
+int mooncallback_tasks_finish(Task *task) {
   if (!task) return 0;
   sem_post(&task->gate); // Unblock any gated worker on early exit.
   if (pthread_join(task->thread, NULL)) abort();
-  int ok = task->status == NN_ACCEPTED;
+  int ok = task->status == MOONCALLBACK_ACCEPTED;
   sem_destroy(&task->gate);
-  nn_release(task->ctx);
+  mooncallback_release(task->ctx);
   free(task);
   return ok;
 }

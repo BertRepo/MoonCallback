@@ -8,9 +8,9 @@
 
 ## 文件传输进度
 
-[libcurl 进度回调](https://curl.se/libcurl/c/CURLOPT_XFERINFOFUNCTION.html)返回 1 会中止传输。队列满时 `NN_FULL` 恰好也是 1。[适配器](curl/curl_adapter.c) 将投递状态保存在工作线程的记录中，回调返回 0，让传输继续。
+[libcurl 进度回调](https://curl.se/libcurl/c/CURLOPT_XFERINFOFUNCTION.html)返回 1 会中止传输。队列满时 `MOONCALLBACK_FULL` 恰好也是 1。[适配器](curl/curl_adapter.c) 将投递状态保存在工作线程的记录中，回调返回 0，让传输继续。
 
-在 Linux 上执行 `bash scripts/verify-curl-linux.sh`。工作线程通过 `file://` 读取 1 MiB 临时文件，主线程等它退出才取消息。四字节进度使用 `nn_post_latest`，一字节完成状态使用 `nn_post`。两个槽时应依次收到 1048576 和成功标记。一个槽时只收到最终进度，完成投递失败，仍可从线程返回记录确认传输成功。第三次仍用一个槽，改用 `nn_post_final`，应只收到成功标记。此例不需要网络。
+在 Linux 上执行 `bash scripts/verify-curl-linux.sh`。工作线程通过 `file://` 读取 1 MiB 临时文件，主线程等它退出才取消息。四字节进度使用 `mooncallback_post_latest`，一字节完成状态使用 `mooncallback_post`。两个槽时应依次收到 1048576 和成功标记。一个槽时只收到最终进度，完成投递失败，仍可从线程返回记录确认传输成功。第三次仍用一个槽，改用 `mooncallback_post_final`，应只收到成功标记。此例不需要网络。
 
 ## 图片批次切换
 
