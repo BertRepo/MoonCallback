@@ -1,0 +1,91 @@
+# 原生库接入
+
+## 从一个空应用接入
+
+把解压的库和应用分别放在 `lib` 和 `app`。在 `app/moon.work` 写入 `members = ["../lib", "."]`。在应用的 `moon.mod` 加入 `import { "mooncallback/mooncallback@0.1.0" }`，在 `moon.pkg` 加入以下声明。
+
+```text
+import { "mooncallback/mooncallback" @notify }
+pkgtype(kind: "executable")
+options("native-stub": ["device.c"])
+```
+
+把包内 `mooncallback.h` 复制到 `device.c` 旁。只编译自己的适配器，重复编译库里的 C 文件会造成符号冲突。源码中的 `scripts/verify-package-linux.sh` 会创建这套目录，编译并运行独立消费者。当前验证使用本地工作区，尚未验证从 Mooncakes 安装。
+
+## 跑通最小示例
+
+在仓库根目录执行。Linux 需要 MoonBit Native RC1、GCC、G++、ar 和支持 2021 edition 的 Rust 1.75 或更新版本。可以只运行所需语言的脚本。
+
+```sh
+moon -C examples/consumer run . --target native
+bash scripts/verify-cpp-linux.sh
+bash scripts/verify-rust-linux.sh
+```
+
+Windows x64 在 Visual Studio 开发者 PowerShell 里使用 MSVC、Rust 的 `x86_64-pc-windows-msvc` 工具链和 MoonBit RC1。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bindings-windows.ps1 -MoonHome $env:MOON_HOME
+```
+
+脚本只把当前语言的适配器编译成静态库。MoonBit 自己链接队列实现。每次构建使用独立目录，避免外部库变化后继续运行旧程序。Windows 的临时项目位于 `_build`，关闭程序后可清理。
+
+## 谁持有回调数据
+
+`Inbox`、订阅、闭包和 `Lease` 都留在创建它们的线程。库没有运行时线程检查。`inbox.with_producer(sub, start)` 检查订阅所属队列、编号、代次和活动状态，随后把 `Context`、编号和代次交给 `start`。返回 `None` 表示没有调用 `start`，`Some` 里的启动结果仍需检查。
+
+C 端在发布上下文给工作线程前调用 `nn_retain`，把三个参数保存在同一份原生状态中。注册失败也要清理。SDK 回调只调用 `nn_post(ctx, id, generation, ptr, len)` 上报数据，返回 `NN_ACCEPTED` 时复制已完成。只复制结构体会保留其中的指针地址，字符串和变长数组要先编码。回调线程不能持有 MoonBit 对象或执行 MoonBit 引用计数操作。
+
+同一个队列按持锁入队的顺序派发。多线程任务可能乱序完成，载荷需携带任务编号。`subscribe_typed` 的解码器返回 `None` 时计入 `decode_errors` 和 `discarded`，处理函数返回 `false` 时计入 `handler_errors` 和 `delivered`。`decode_u32_le` 保留 32 位位模式，返回带符号的 `Int32`。
+
+## 下载进度和完成通知怎么分开
+
+下载线程连续报告 10%、50%、90%。给每个下载任务分配一个订阅，用 `nn_post_latest` 发送进度，队列里只保留 90%。任务结束后停止发送进度，用 `nn_post` 发送完成通知。给两类消息加类型标记，避免解码时混淆。MoonBit 端对应 `try_post_latest` 和 `try_post`。
+
+进度更新会持锁扫描队列，只替换同一编号和代次的待处理进度，并将新值放到队尾。更新失败保留旧值。普通消息仍逐条排队。`coalesced` 是 `discarded` 中被替换的条数，统计时不要再加一次。若多个线程上报同一任务，最后入队的值可能来自更早的采样，生产方要自行保证顺序。
+
+两个槽可以同时放下一个进度和一条完成通知。只有一个槽时，完成通知可能收到 `NN_FULL`。C 端应另外保存传输结果，线程退出后仍能查询。libcurl 的进度回调返回 1 会中止传输，不能直接返回队列状态码。源码中运行 `bash scripts/verify-curl-linux.sh` 可离线重现这两种情况。
+
+切换任务时，`cancel` 只撤销订阅。若希望新任务马上使用旧消息占据的容量，调用 `cancel_and_discard`，它会持锁扫描一次并清除该代次的积压。两者都不能阻止 SDK 继续投递。后到消息仍要等 `drain` 清理。
+
+## 队列满了怎么办
+
+默认限制为 256 条、总载荷 8 MiB、单条 1 MiB。空消息占一条。限制不含节点、分配器开销及处理函数保留的数据。投递会加锁和分配内存，硬实时音频回调、同步询问 MoonBit 返回值的接口不适用。
+
+| 返回值 | 调用方处理方式 |
+| --- | --- |
+| `NN_ACCEPTED` | 可以复用原缓冲区。取消或关闭仍可使消息被丢弃。 |
+| `NN_FULL` | 保留原有队列，拒绝本条。可合并进度，或在仍持有数据时稍后重试。 |
+| `NN_OVERSIZE` | 空队列也装不下。缩小载荷或调整容量。 |
+| `NN_CLOSED` | 停止投递，按 SDK 约定回收资源。 |
+| `NN_INVALID` / `NN_NOMEM` | 检查非空载荷的指针，或向调用者报告分配失败。 |
+
+完成消息投递失败时，另存结果码供所属线程检查，避免永远等待。MoonBit 的 `try_post` 只供所属线程使用。跨队列订阅返回 `InvalidPayload`，不会进入 C 层的 `rejected` 统计。同队列已取消的订阅仍可能收到晚到投递，派发时按代次丢弃。每次快照满足 `accepted = pending + delivered + discarded`。
+
+## 接入已有事件循环
+
+`wait(ms)` 只等待。1 表示有消息，0 表示超时或等待系统出错，-1 表示关闭且已空。负超时会无限等待。`drain(max_events=256, max_bytes=1048576)` 执行派发。正字节预算允许最后一条越界，保证大消息能前进。丢弃也消耗预算，重入返回 `Reentrant`。
+
+宿主已有等待循环时，用 `acquire_lease()` 保持上下文有效。Linux 将 `nn_poll_fd(ctx)` 注册为 `POLLIN`，Windows 把 `nn_wait_handle(ctx)` 加入 `WaitForMultipleObjects`。创建失败分别返回 -1 和 NULL，可退回 `wait`。队列非空或已关闭时持续就绪，分批处理不会漏掉剩余消息。只观察信号，禁止自行读取、复位或关闭。退出时先移除监听，再释放 lease。
+
+`nn_close` 只关闭原生队列。使用 MoonBit 时由所属线程调用 `Inbox::close`，以便同步撤销订阅。若使用 pthread 延迟取消，等待锁由库清理，线程持有的引用仍由宿主负责释放。不支持异步强制取消。
+
+`cancel` 阻止后续派发，底层任务继续运行。解码开始就算进入当前派发，在解码器内 `close()` 仍会完成当前处理。`close()` 取消所有订阅并丢弃积压。注销 SDK 后等所有回调退出，再释放原生状态和引用。所属线程在派发外调用 `dispose()` 释放自己的引用，派发中调用会返回 `false`，需要稍后重试。
+
+| 语言 | 谁负责释放 | 看哪段代码 |
+| --- | --- | --- |
+| C | 线程退出和创建失败路径分别调用 `nn_release` | [采样适配器](../examples/consumer/device.c) |
+| C++17 | `unique_ptr` 携带 `nn_release`，随线程所有权移动。异常在原生侧处理 | [工作线程](../examples/cpp/worker.cpp) · [接收结果](../examples/cpp/main.mbt) |
+| Rust | `Context` 持有一个引用，在 `Drop` 中释放。仅允许把该引用移动给线程。可展开的 panic 在 Rust 侧处理 | [工作线程](../examples/rust/worker.rs) · [接收结果](../examples/rust/main.mbt) |
+
+`finish` 接管示例中的工作线程句柄，每个句柄只能交还一次。示例的负值表示启动或线程错误，不能当作队列状态。`NN_ACCEPTED` 只保证入队。`NN_FULL` 可以稍后重试，`NN_OVERSIZE` 要先缩小数据，`NN_CLOSED` 应停止发送。`NN_INVALID` 和 `NN_NOMEM` 分别说明输入不合法、内存分配失败。完成通知未能入队时还要有独立的结果记录，见 [libcurl 示例](../examples/curl/curl_adapter.c)。
+
+## 测量回调延迟
+
+```sh
+moon run cmd/bench --target native --release
+```
+
+第一行来自 1024 条 64 KiB 数据的完整性检查，不参与计时。随后一个原生线程连续发送 20 万条 16 字节消息，MoonBit 线程通过 `wait` 和 `drain` 接收。队列上限为 256 条、4096 字节载荷，其他内存开销另计。每条都检查序号、时间戳和校验值。
+
+`delivered_s` 统计每秒交付数，计入线程启动、满队列重试和校验。`full_retries` 是队列满时让出 CPU 再重试的次数。延迟从最后一次成功投递尝试开始，到 MoonBit 处理函数调用计时函数为止。p50 表示一半消息在这段时间内到达，p99 表示 99%。先前重试耗时不计入这两个分位数。此测试刻意让生产者持续发送，不代表界面刷新速度，也没有测量 gRPC。
