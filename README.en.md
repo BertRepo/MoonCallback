@@ -32,7 +32,9 @@ For a local build, put the module in `lib` beside `app`. Set `members = ["../lib
 
 The default limits are 256 messages, 8 MiB of pending payload and 1 MiB per message. `NN_FULL` means the queue lacks space. `NN_OVERSIZE` means the message cannot fit even in an empty queue. Posting takes a lock and may allocate memory.
 
-Use `nn_post_latest` for progress. It replaces only a pending update for the same subscription and generation. Send completion with `nn_post` and keep the result separately in case the queue is full.
+Use `nn_post_latest` for progress. It replaces only a pending update for the same subscription and generation. Stop progress before sending completion. Use `nn_post_final` to reclaim that pending update only if the completion would otherwise hit `NN_FULL`. Keep the result separately in case it still cannot fit.
+
+Native `nn_close` prevents new subscriptions and producer leases. Drain accepted data before calling `Inbox::close`, which discards pending messages.
 
 ## Design references
 

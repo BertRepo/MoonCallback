@@ -36,15 +36,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bindings-
 
 C 端在发布上下文给工作线程前调用 `nn_retain`，把三个参数保存在同一份原生状态中。注册失败也要清理。SDK 回调只调用 `nn_post(ctx, id, generation, ptr, len)` 上报数据，返回 `NN_ACCEPTED` 时复制已完成。只复制结构体会保留其中的指针地址，字符串和变长数组要先编码。回调线程不能持有 MoonBit 对象或执行 MoonBit 引用计数操作。
 
-同一个队列按持锁入队的顺序派发。多线程任务可能乱序完成，载荷需携带任务编号。`subscribe_typed` 的解码器返回 `None` 时计入 `decode_errors` 和 `discarded`，处理函数返回 `false` 时计入 `handler_errors` 和 `delivered`。`decode_u32_le` 保留 32 位位模式，返回带符号的 `Int32`。
+同一个队列按持锁入队的顺序派发。多线程任务可能乱序完成。可以每个任务使用独立订阅，也可以在共享订阅的载荷中携带任务编号。`subscribe_typed` 的解码器返回 `None` 时计入 `decode_errors` 和 `discarded`，处理函数返回 `false` 时计入 `handler_errors` 和 `delivered`。`decode_u32_le` 保留 32 位位模式，返回带符号的 `Int32`。
 
 ## 下载进度和完成通知怎么分开
 
 下载线程连续报告 10%、50%、90%。给每个下载任务分配一个订阅，用 `nn_post_latest` 发送进度，队列里只保留 90%。任务结束后停止发送进度，用 `nn_post` 发送完成通知。给两类消息加类型标记，避免解码时混淆。MoonBit 端对应 `try_post_latest` 和 `try_post`。
 
-进度更新会持锁扫描队列，只替换同一编号和代次的待处理进度，并将新值放到队尾。更新失败保留旧值。普通消息仍逐条排队。`coalesced` 是 `discarded` 中被替换的条数，统计时不要再加一次。若多个线程上报同一任务，最后入队的值可能来自更早的采样，生产方要自行保证顺序。
+进度更新在锁内按订阅编号查找索引桶，只替换同一编号和代次的待处理进度，并将新值放到队尾。更新失败保留旧值。普通消息仍逐条排队。`coalesced` 是 `discarded` 中被替换的条数，统计时不要再加一次。若多个线程上报同一任务，最后入队的值可能来自更早的采样，生产方要自行保证顺序。
 
-两个槽可以同时放下一个进度和一条完成通知。只有一个槽时，完成通知可能收到 `NN_FULL`。C 端应另外保存传输结果，线程退出后仍能查询。libcurl 的进度回调返回 1 会中止传输，不能直接返回队列状态码。源码中运行 `bash scripts/verify-curl-linux.sh` 可离线重现这两种情况。
+两个槽可以同时放下一个进度和一条完成通知。只有一个槽时，普通投递可能收到 `NN_FULL`。若完成结果优先，用 `nn_post_final` 或 `try_post_final`。仅当容量不足时，它才尝试用结果替换同一编号、同一代次的待处理进度。替换后仍放不下则保留原消息，返回 `NN_FULL`。该接口不会阻止后续进度。C 端应另外保存传输结果，线程退出后仍能查询。libcurl 的进度回调返回 1 会中止传输，不能直接返回队列状态码。源码中运行 `bash scripts/verify-curl-linux.sh` 可离线重现三种情况。
 
 切换任务时，`cancel` 只撤销订阅。若希望新任务马上使用旧消息占据的容量，调用 `cancel_and_discard`，它会持锁扫描一次并清除该代次的积压。两者都不能阻止 SDK 继续投递。后到消息仍要等 `drain` 清理。
 
@@ -68,15 +68,15 @@ C 端在发布上下文给工作线程前调用 `nn_retain`，把三个参数保
 
 宿主已有等待循环时，用 `acquire_lease()` 保持上下文有效。Linux 将 `nn_poll_fd(ctx)` 注册为 `POLLIN`，Windows 把 `nn_wait_handle(ctx)` 加入 `WaitForMultipleObjects`。创建失败分别返回 -1 和 NULL，可退回 `wait`。队列非空或已关闭时持续就绪，分批处理不会漏掉剩余消息。只观察信号，禁止自行读取、复位或关闭。退出时先移除监听，再释放 lease。
 
-`nn_close` 只关闭原生队列。使用 MoonBit 时由所属线程调用 `Inbox::close`，以便同步撤销订阅。若使用 pthread 延迟取消，等待锁由库清理，线程持有的引用仍由宿主负责释放。不支持异步强制取消。
+`nn_close` 后无法新增订阅、取得新租约或启动新生产者，已接受的消息仍能用 `drain()` 处理。`with_producer` 在锁内成功取得租约时即获准启动。若此后与关闭并发，启动函数仍可能执行，投递时需处理 `NN_CLOSED`。若使用 pthread 延迟取消，等待锁由库清理，线程持有的引用仍由宿主负责释放。不支持异步强制取消。
 
 `cancel` 阻止后续派发，底层任务继续运行。解码开始就算进入当前派发，在解码器内 `close()` 仍会完成当前处理。`close()` 取消所有订阅并丢弃积压。注销 SDK 后等所有回调退出，再释放原生状态和引用。所属线程在派发外调用 `dispose()` 释放自己的引用，派发中调用会返回 `false`，需要稍后重试。
 
 | 语言 | 谁负责释放 | 看哪段代码 |
 | --- | --- | --- |
 | C | 线程退出和创建失败路径分别调用 `nn_release` | [采样适配器](../examples/consumer/device.c) |
-| C++17 | `unique_ptr` 携带 `nn_release`，随线程所有权移动。异常在原生侧处理 | [工作线程](../examples/cpp/worker.cpp) · [接收结果](../examples/cpp/main.mbt) |
-| Rust | `Context` 持有一个引用，在 `Drop` 中释放。仅允许把该引用移动给线程。可展开的 panic 在 Rust 侧处理 | [工作线程](../examples/rust/worker.rs) · [接收结果](../examples/rust/main.mbt) |
+| C++17 | `unique_ptr` 携带 `nn_release`，随线程所有权移动。异常在原生侧处理 | [引用封装](../examples/cpp/context.hpp) · [工作线程](../examples/cpp/worker.cpp) · [接收结果](../examples/cpp/main.mbt) |
+| Rust | `Context` 持有一个引用，在 `Drop` 中释放。仅允许把该引用移动给线程。可展开的 panic 在 Rust 侧处理 | [引用封装](../examples/rust/context.rs) · [工作线程](../examples/rust/worker.rs) · [接收结果](../examples/rust/main.mbt) |
 
 `finish` 接管示例中的工作线程句柄，每个句柄只能交还一次。示例的负值表示启动或线程错误，不能当作队列状态。`NN_ACCEPTED` 只保证入队。`NN_FULL` 可以稍后重试，`NN_OVERSIZE` 要先缩小数据，`NN_CLOSED` 应停止发送。`NN_INVALID` 和 `NN_NOMEM` 分别说明输入不合法、内存分配失败。完成通知未能入队时还要有独立的结果记录，见 [libcurl 示例](../examples/curl/curl_adapter.c)。
 

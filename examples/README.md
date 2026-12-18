@@ -1,10 +1,16 @@
 # 原生库示例
 
+## 并行任务和异步等待
+
+在 Linux 上运行 `bash scripts/verify-tasks-linux.sh`。[四个工作线程](tasks/tasks.c) 并行计算，用信号量控制投递顺序。主线程在 `poll` 返回后立即[派发结果](tasks/main.mbt)。B 先返回 50，C 返回除零错误，D 取消后才投递，A 最后返回 25。四条消息入队，处理三条，丢弃一条。业务错误能正常解码。
+
+[异步等待示例](async/README.md) 用 `moonbitlang/async` 验证等待期间其他协程仍能运行，以及取消和关闭如何结束等待。每次等待使用一个临时线程。
+
 ## 文件传输进度
 
 [libcurl 进度回调](https://curl.se/libcurl/c/CURLOPT_XFERINFOFUNCTION.html)返回 1 会中止传输。队列满时 `NN_FULL` 恰好也是 1。[适配器](curl/curl_adapter.c) 将投递状态保存在工作线程的记录中，回调返回 0，让传输继续。
 
-在 Linux 上执行 `bash scripts/verify-curl-linux.sh`。工作线程通过 `file://` 读取 1 MiB 临时文件，主线程等它退出才取消息。四字节进度使用 `nn_post_latest`，一字节完成状态使用 `nn_post`。两个槽时应依次收到 1048576 和成功标记。一个槽时只收到最终进度，完成投递失败，仍可从线程返回记录确认传输成功。此例不需要网络。
+在 Linux 上执行 `bash scripts/verify-curl-linux.sh`。工作线程通过 `file://` 读取 1 MiB 临时文件，主线程等它退出才取消息。四字节进度使用 `nn_post_latest`，一字节完成状态使用 `nn_post`。两个槽时应依次收到 1048576 和成功标记。一个槽时只收到最终进度，完成投递失败，仍可从线程返回记录确认传输成功。第三次仍用一个槽，改用 `nn_post_final`，应只收到成功标记。此例不需要网络。
 
 ## 图片批次切换
 
