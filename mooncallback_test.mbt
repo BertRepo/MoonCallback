@@ -1,0 +1,148 @@
+///|
+test "subscriptions are scoped to their owning inbox" {
+  let a = @mooncallback.Inbox::new().unwrap()
+  let b = @mooncallback.Inbox::new().unwrap()
+  let sa = a.subscribe(fn(_) { @mooncallback.Delivered }).unwrap()
+  let hits = Ref(0)
+  let sb = b
+    .subscribe(fn(_) {
+      hits.val += 1
+      @mooncallback.Delivered
+    })
+    .unwrap()
+  assert_eq(sa.id, sb.id)
+  assert_eq(sa.generation, sb.generation)
+  assert_true(sa != sb)
+  assert_true(!b.cancel(sa))
+  assert_eq(b.post(sa, b"wrong"), 4)
+  assert_true(b.try_post(sa, b"wrong") is @mooncallback.InvalidPayload)
+  let stats = b.stats().unwrap()
+  assert_eq(stats.accepted, 0UL)
+  assert_eq(stats.rejected, 0UL)
+  assert_true(a.dispose())
+  assert_eq(b.post(sa, b"old"), 4)
+  assert_eq(b.post(sb, b"right"), 0)
+  assert_true(b.drain() is @mooncallback.Drained(1))
+  assert_eq(hits.val, 1)
+  assert_true(b.cancel(sb))
+  assert_true(b.try_post(sb, b"stale") is @mooncallback.Accepted)
+  assert_true(b.drain() is @mooncallback.Drained(1))
+  assert_eq(b.stats().unwrap().discarded, 1UL)
+  assert_true(b.dispose())
+}
+
+///|
+test "with_producer starts only for a live local subscription" {
+  let a = @mooncallback.Inbox::new().unwrap()
+  let b = @mooncallback.Inbox::new().unwrap()
+  let sa = a.subscribe(fn(_) { @mooncallback.Delivered }).unwrap()
+  let sb = b.subscribe(fn(_) { @mooncallback.Delivered }).unwrap()
+  let calls = Ref(0)
+  let start = fn(_ctx : @mooncallback.Context, id : Int32, generation : Int32) {
+    calls.val += 1
+    (id, generation)
+  }
+  assert_true(b.with_producer(sa, start) is None)
+  assert_true(b.cancel(sb))
+  assert_true(b.with_producer(sb, start) is None)
+  let fresh = b.subscribe(fn(_) { @mooncallback.Delivered }).unwrap()
+  assert_true(b.with_producer(sb, start) is None)
+  assert_eq(b.with_producer(fresh, start), Some((fresh.id, fresh.generation)))
+  b.close()
+  assert_true(b.with_producer(fresh, start) is None)
+  assert_true(b.dispose())
+  assert_true(b.with_producer(fresh, start) is None)
+  assert_eq(calls.val, 1)
+  assert_true(a.dispose())
+}
+
+///|
+test "progress replaces only progress and follows earlier completions" {
+  let q = @mooncallback.Inbox::new(items=2, bytes=5).unwrap()
+  defer ignore(q.dispose())
+  let seen = []
+  let s = q
+    .subscribe(fn(b) {
+      seen.push(b)
+      @mooncallback.Delivered
+    })
+    .unwrap()
+  assert_true(q.try_post_latest(s, b"1") is @mooncallback.Accepted)
+  assert_true(q.try_post(s, b"ok") is @mooncallback.Accepted)
+  assert_true(q.try_post_latest(s, b"100") is @mooncallback.Accepted)
+  assert_true(q.try_post_latest(s, b"more") is @mooncallback.Full)
+  let stats = q.stats().unwrap()
+  assert_eq(stats.coalesced, 1UL)
+  assert_eq(stats.pending_bytes, 5UL)
+  assert_eq(stats.accepted, 3UL)
+  assert_eq(stats.discarded, 1UL)
+  assert_eq(stats.rejected, 1UL)
+  assert_true(q.drain() is @mooncallback.Drained(2))
+  assert_eq(seen, [b"ok", b"100"])
+}
+
+///|
+test "cancel and discard frees slots immediately without touching a new generation" {
+  let q = @mooncallback.Inbox::new(items=1, bytes=1).unwrap()
+  defer ignore(q.dispose())
+  let old = q.subscribe(fn(_) { abort("stale") }).unwrap()
+  assert_true(q.try_post_latest(old, b"1") is @mooncallback.Accepted)
+  assert_true(q.cancel_and_discard(old))
+  assert_eq(q.wait(0), 0)
+  let fresh = q.subscribe(fn(_) { @mooncallback.Delivered }).unwrap()
+  assert_eq(old.id, fresh.id)
+  assert_true(q.try_post_latest(fresh, b"2") is @mooncallback.Accepted)
+  assert_true(!q.cancel_and_discard(old))
+  assert_eq(q.wait(0), 1)
+  assert_true(q.drain() is @mooncallback.Drained(1))
+  let s = q.stats().unwrap()
+  assert_eq(s.delivered, 1UL)
+  assert_eq(s.discarded, 1UL)
+  assert_eq(s.coalesced, 0UL)
+}
+
+///|
+test "purge preserves other subscriptions and rejects foreign tokens" {
+  let q = @mooncallback.Inbox::new(items=5, bytes=4).unwrap()
+  defer ignore(q.dispose())
+  let other = @mooncallback.Inbox::new().unwrap()
+  defer ignore(other.dispose())
+  let stale = q.subscribe(fn(_) { abort("cancelled") }).unwrap()
+  let seen = []
+  let keep = q
+    .subscribe(fn(b) {
+      seen.push(b)
+      @mooncallback.Delivered
+    })
+    .unwrap()
+  assert_true(other.try_post_latest(stale, b"") is @mooncallback.InvalidPayload)
+  assert_true(!other.cancel_and_discard(stale))
+  assert_eq(q.post(stale, b""), 0)
+  assert_eq(q.post(keep, b"a"), 0)
+  assert_true(q.try_post_latest(stale, b"xx") is @mooncallback.Accepted)
+  assert_eq(q.post(keep, b"b"), 0)
+  assert_eq(q.post(stale, b""), 0)
+  assert_true(q.cancel_and_discard(stale))
+  assert_eq(q.stats().unwrap().pending_bytes, 2UL)
+  assert_eq(q.post(keep, b"cc"), 0)
+  assert_eq(q.post(stale, b""), 0)
+  assert_true(q.drain() is @mooncallback.Drained(4))
+  assert_eq(seen, [b"a", b"b", b"cc"])
+  assert_eq(q.stats().unwrap().discarded, 4UL)
+  assert_true(q.dispose())
+  assert_true(!q.cancel_and_discard(keep))
+  assert_true(q.try_post_latest(keep, b"") is @mooncallback.InboxClosed)
+}
+
+///|
+test "a queued completion cannot reach the next registration" {
+  let q = @mooncallback.Inbox::new().unwrap()
+  let old = q.subscribe(fn(_) { abort("cancelled") }).unwrap()
+  assert_true(q.try_post(old, b"result") is @mooncallback.Accepted)
+  assert_true(q.cancel(old))
+  let next = q.subscribe(fn(_) { abort("wrong registration") }).unwrap()
+  assert_eq(next.id, old.id)
+  assert_true(q.drain() is @mooncallback.Drained(1))
+  assert_eq(q.stats().unwrap().discarded, 1UL)
+  assert_true(q.dispose())
+}

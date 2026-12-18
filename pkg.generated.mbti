@@ -1,0 +1,94 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "mooncallback/mooncallback"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn decode_u32_le(Bytes) -> Int32?
+
+// Errors
+
+// Types and methods
+#external
+pub type Context
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DispatchResult {
+  Delivered
+  DecodeError
+  HandlerError
+}
+
+#derive(Eq, @debug.Debug)
+pub enum DrainResult {
+  Drained(Int32)
+  Reentrant
+  Closed
+}
+
+pub struct Inbox {
+  // private fields
+}
+pub fn Inbox::acquire_lease(Self) -> Lease?
+pub fn Inbox::cancel(Self, Subscription) -> Bool
+pub fn Inbox::cancel_and_discard(Self, Subscription) -> Bool
+pub fn Inbox::close(Self) -> Unit
+pub fn Inbox::dispose(Self) -> Bool
+pub fn Inbox::drain(Self, max_events? : Int32, max_bytes? : Int32) -> DrainResult
+pub fn Inbox::new(items? : Int32, bytes? : Int32, max_message? : Int32) -> Self?
+pub fn Inbox::post(Self, Subscription, Bytes) -> Int32
+pub fn Inbox::stats(Self) -> Stats?
+pub fn Inbox::subscribe(Self, (Bytes) -> DispatchResult) -> Subscription?
+pub fn[T] Inbox::subscribe_typed(Self, (Bytes) -> T?, (T) -> Bool) -> Subscription?
+pub fn Inbox::try_post(Self, Subscription, Bytes) -> PostResult
+pub fn Inbox::try_post_latest(Self, Subscription, Bytes) -> PostResult
+pub fn Inbox::wait(Self, Int32) -> Int32
+pub fn[T] Inbox::with_producer(Self, Subscription, (Context, Int32, Int32) -> T) -> T?
+
+#derive(@debug.Debug)
+type InboxIdentity
+
+pub struct Lease {
+  // private fields
+}
+pub fn Lease::context(Self) -> Context?
+pub fn Lease::release(Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub enum PostResult {
+  Accepted
+  Full
+  Oversize
+  InboxClosed
+  InvalidPayload
+  OutOfMemory
+  UnknownStatus(Int32)
+}
+
+type Slot
+
+#derive(@debug.Debug)
+pub struct Stats {
+  accepted : UInt64
+  rejected : UInt64
+  pending : UInt64
+  pending_bytes : UInt64
+  delivered : UInt64
+  discarded : UInt64
+  coalesced : UInt64
+  decode_errors : UInt64
+  handler_errors : UInt64
+}
+
+#derive(Eq, @debug.Debug)
+pub struct Subscription {
+  id : Int32
+  generation : Int32
+  // private fields
+}
+
+// Type aliases
+
+// Traits

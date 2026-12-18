@@ -1,0 +1,46 @@
+# MoonCallback
+
+MoonBit Native 的跨线程回调库。C、C++ 或 Rust 工作线程把数据写入队列，MoonBit 在调用 `drain()` 的线程上执行回调。
+
+[English](README.en.md) · [接入指南](https://github.com/BertRepo/MoonCallback/blob/main/docs/BINDINGS.md) · [示例](https://github.com/BertRepo/MoonCallback/tree/main/examples) · [构建和测试](https://github.com/BertRepo/MoonCallback/blob/main/VERIFICATION.md)
+
+## 接收原生线程的消息
+
+[采样示例](https://github.com/BertRepo/MoonCallback/tree/main/examples/consumer)用一个 C 线程依次发送 0 到 2047。每个值占四个字节。下面是 MoonBit 端的接收代码，`sample` 对应 C 函数 `device_sample`。
+
+```mbt
+let inbox = @notify.Inbox::new(items=2048).unwrap()
+defer ignore(inbox.dispose())
+let sub = inbox.subscribe_typed(@notify.decode_u32_le, fn(value) {
+  println(value)
+  true
+}).unwrap()
+if inbox.with_producer(sub, sample) != Some(0) {
+  abort("sampling failed")
+}
+while inbox.wait(0) == 1 {
+  ignore(inbox.drain(max_events=64))
+}
+```
+
+示例中的 `sample` 等采样线程退出后才返回。持续运行的应用可以在事件循环中调用 `drain()`，Linux 使用 `nn_poll_fd`，Windows 使用 `nn_wait_handle`。
+
+## 本地运行
+
+需要 MoonBit 1.0.0 RC1 和 C 编译器。已在 Linux x86-64（GCC）和 Windows x64（MSVC）上测试。
+
+```sh
+git clone https://github.com/BertRepo/MoonCallback.git
+cd MoonCallback
+moon test --target native
+moon -C examples/consumer run . --target native
+# independent consumer: 2048 native notifications
+```
+
+## 投递和取消
+
+- `nn_post` 在返回成功前复制数据。队列默认最多存 256 条消息、8 MiB 数据，单条上限 1 MiB。队列满时返回 `NN_FULL`。
+- `nn_post_latest` 替换同一订阅尚未处理的进度。完成通知用 `nn_post` 单独发送，也要检查返回值。
+- `cancel` 停止派发，`cancel_and_discard` 还会清理该订阅的积压。停止后台任务仍需调用原生库自己的接口。
+
+[Apache-2.0](LICENSE)
