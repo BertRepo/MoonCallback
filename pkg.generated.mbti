@@ -6,6 +6,8 @@ import {
 }
 
 // Values
+pub fn decode_tagged(Bytes) -> (Byte, BytesView)?
+
 pub fn decode_u32_le(Bytes) -> Int32?
 
 // Errors
@@ -25,6 +27,7 @@ pub(all) enum DispatchResult {
 pub enum DrainResult {
   Drained(Int32)
   Reentrant
+  WrongThread
   Closed
 }
 
@@ -37,15 +40,18 @@ pub fn Inbox::cancel_and_discard(Self, Subscription) -> Bool
 pub fn Inbox::close(Self) -> Unit
 pub fn Inbox::dispose(Self) -> Bool
 pub fn Inbox::drain(Self, max_events? : Int32, max_bytes? : Int32) -> DrainResult
+pub fn Inbox::is_owner_thread(Self) -> Bool
 pub fn Inbox::new(items? : Int32, bytes? : Int32, max_message? : Int32) -> Self?
 pub fn Inbox::post(Self, Subscription, Bytes) -> Int32
 pub fn Inbox::stats(Self) -> Stats?
 pub fn Inbox::subscribe(Self, (Bytes) -> DispatchResult) -> Subscription?
+pub fn Inbox::subscribe_once(Self, (Bytes) -> DispatchResult) -> Subscription?
 pub fn[T] Inbox::subscribe_typed(Self, (Bytes) -> T?, (T) -> Bool) -> Subscription?
 pub fn Inbox::try_post(Self, Subscription, Bytes) -> PostResult
 pub fn Inbox::try_post_final(Self, Subscription, Bytes) -> PostResult
 pub fn Inbox::try_post_latest(Self, Subscription, Bytes) -> PostResult
 pub fn Inbox::wait(Self, Int32) -> Int32
+pub fn Inbox::wait_status(Self, Int32) -> WaitResult
 pub fn[T] Inbox::with_producer(Self, Subscription, (Context, Int32, Int32) -> T) -> T?
 
 #derive(@debug.Debug)
@@ -72,6 +78,7 @@ type Slot
 
 #derive(@debug.Debug)
 pub struct Stats {
+  active_subscriptions : Int32
   accepted : UInt64
   rejected : UInt64
   pending : UInt64
@@ -88,6 +95,14 @@ pub struct Subscription {
   id : Int32
   generation : Int32
   // private fields
+}
+
+#derive(Eq, @debug.Debug)
+pub enum WaitResult {
+  Ready
+  TimedOut
+  QueueClosed
+  WaitError
 }
 
 // Type aliases

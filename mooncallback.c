@@ -42,6 +42,11 @@ struct mooncallback_context {
   mutex mu;
   condition changed;
 #ifdef _WIN32
+  DWORD owner;
+#else
+  pthread_t owner;
+#endif
+#ifdef _WIN32
   HANDLE ready;
 #elif defined(__linux__)
   int ready;
@@ -90,6 +95,11 @@ mooncallback_context *mooncallback_create(size_t items, size_t bytes, size_t max
 #endif
 #ifdef __linux__
   q->ready = -1;
+#endif
+#ifdef _WIN32
+  q->owner = GetCurrentThreadId();
+#else
+  q->owner = pthread_self();
 #endif
   q->refs = 1;
   q->max_items = items;
@@ -323,14 +333,26 @@ void mooncallback_close(mooncallback_context *q) {
 #ifndef _WIN32
 static void unlock_waiter(void *arg) { pthread_mutex_unlock((mutex *)arg); }
 #endif
+int mooncallback_is_owner_thread(mooncallback_context *q) {
+#ifdef _WIN32
+  return q->owner == GetCurrentThreadId();
+#else
+  return pthread_equal(q->owner, pthread_self()) != 0;
+#endif
+}
 int mooncallback_wait(mooncallback_context *q, int ms) {
+  int status = mooncallback_wait_status(q, ms);
+  return status == -2 ? 0 : status;
+}
+int mooncallback_wait_status(mooncallback_context *q, int ms) {
+  volatile int empty = 0;
   int result, indefinite = ms < 0;
 #ifdef _WIN32
   ULONGLONG deadline = GetTickCount64() + (ms < 0 ? 0 : (ULONGLONG)ms);
 #else
   struct timespec deadline;
   if (clock_gettime(CLOCK_MONOTONIC, &deadline))
-    return 0;
+    return -2;
   if (ms < 0)
     ms = 0;
   deadline.tv_sec += ms / 1000;
@@ -352,20 +374,25 @@ int mooncallback_wait(mooncallback_context *q, int ms) {
       break;
     if (!SleepConditionVariableCS(&q->changed, &q->mu,
                                   indefinite ? INFINITE
-                                             : (DWORD)(deadline - now)))
+                                             : (DWORD)(deadline - now))) {
+      if (GetLastError() != ERROR_TIMEOUT)
+        empty = -2;
       break;
+    }
 #else
-    if (indefinite) {
-      if (pthread_cond_wait(&q->changed, &q->mu))
-        break;
-    } else if (pthread_cond_timedwait(&q->changed, &q->mu, &deadline))
+    int rc = indefinite ? pthread_cond_wait(&q->changed, &q->mu)
+                        : pthread_cond_timedwait(&q->changed, &q->mu, &deadline);
+    if (rc) {
+      if (rc != ETIMEDOUT)
+        empty = -2;
       break;
+    }
 #endif
   }
 #ifndef _WIN32
   pthread_cleanup_pop(0);
 #endif
-  result = q->head ? 1 : (q->closed ? -1 : 0);
+  result = q->head ? 1 : (q->closed ? -1 : empty);
   unlock(&q->mu);
   return result;
 }

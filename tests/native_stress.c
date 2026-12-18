@@ -120,6 +120,7 @@ static void test_wait_source(void) {
 
 static THREAD_FN delayed_post(void *arg) {
   mooncallback_context *q = (mooncallback_context *)arg;
+  assert(!mooncallback_is_owner_thread(q));
   delay();
   assert(mooncallback_post(q, 1, 1, "wake", 4) == MOONCALLBACK_ACCEPTED);
   mooncallback_release(q);
@@ -138,6 +139,7 @@ static void test_wait(void) {
   mooncallback_event *e;
   assert(q);
   mooncallback_retain(q);
+  assert(mooncallback_is_owner_thread(q));
   thread = launch(delayed_post, q);
   assert(mooncallback_wait(q, -1) == 1);
   e = mooncallback_pop(q);

@@ -240,3 +240,80 @@ test "progress index isolates reused IDs and removes the right generation" {
   assert_true(q.cancel_and_discard(fresh))
   assert_eq(q.wait(0), 0)
 }
+
+///|
+test "typed wait and active subscription counts survive native close" {
+  let q = @mooncallback.Inbox::new().unwrap()
+  assert_true(q.is_owner_thread())
+  assert_true(q.wait_status(0) is TimedOut)
+  let a = q.subscribe(fn(_) { Delivered }).unwrap()
+  let b = q.subscribe(fn(_) { Delivered }).unwrap()
+  assert_eq(q.stats().unwrap().active_subscriptions, 2)
+  assert_true(q.cancel(a))
+  assert_true(!q.cancel(a))
+  assert_true(q.try_post(b, b"ok") is Accepted)
+  let lease = q.acquire_lease().unwrap()
+  close_native(lease.context().unwrap())
+  assert_true(lease.release())
+  assert_true(q.wait_status(0) is Ready)
+  assert_eq(q.stats().unwrap().active_subscriptions, 1)
+  assert_true(q.drain() is Drained(1))
+  assert_true(q.wait_status(0) is QueueClosed)
+  q.close()
+  assert_eq(q.stats().unwrap().active_subscriptions, 0)
+  assert_true(q.dispose())
+  assert_true(q.wait_status(0) is QueueClosed)
+  assert_true(!q.is_owner_thread())
+}
+
+///|
+test "tagged events distinguish missing tags, empty payloads and binary data" {
+  assert_true(@mooncallback.decode_tagged(b"") is None)
+  let (tag, body) = @mooncallback.decode_tagged(b"\xff").unwrap()
+  assert_eq(tag, b'\xff')
+  assert_eq(body.length(), 0)
+  let q = @mooncallback.Inbox::new().unwrap()
+  defer ignore(q.dispose())
+  let s = q
+    .subscribe_typed(@mooncallback.decode_tagged, fn(event) {
+      let (tag, payload) = event
+      tag == b'\x01' &&
+      payload.length() == 2 &&
+      payload[0] == b'\x00' &&
+      payload[1] == b'\xff'
+    })
+    .unwrap()
+  assert_true(q.try_post(s, b"\x01\x00\xff") is Accepted)
+  assert_true(q.drain() is Drained(1))
+  assert_eq(q.stats().unwrap().handler_errors, 0UL)
+}
+
+///|
+test "one-shot registration expires before callback and never consumes the next generation" {
+  let q = @mooncallback.Inbox::new().unwrap()
+  defer ignore(q.dispose())
+  let seen = []
+  let original = q
+    .subscribe_once(fn(data) {
+      seen.push(data)
+      let next = q
+        .subscribe(fn(value) {
+          seen.push(value)
+          Delivered
+        })
+        .unwrap()
+      ignore(q.try_post(next, b"fresh"))
+      ignore(q.try_post(next, b"again"))
+      HandlerError
+    })
+    .unwrap()
+  assert_true(q.try_post(original, b"first") is Accepted)
+  assert_true(q.try_post(original, b"duplicate") is Accepted)
+  assert_true(q.drain() is Drained(4))
+  assert_eq(seen, [b"first", b"fresh", b"again"])
+  assert_true(!q.cancel(original))
+  let stats = q.stats().unwrap()
+  assert_eq(stats.discarded, 1UL)
+  assert_eq(stats.handler_errors, 1UL)
+  assert_eq(stats.active_subscriptions, 1)
+}

@@ -31,12 +31,14 @@ pub(all) enum DispatchResult {
 pub enum DrainResult {
   Drained(Int32)
   Reentrant
+  WrongThread
   Closed
 }
 
 ///|
 #derive(Debug)
 pub struct Stats {
+  active_subscriptions : Int32
   accepted : UInt64
   rejected : UInt64
   pending : UInt64
@@ -50,6 +52,7 @@ pub struct Stats {
 
 ///|
 struct Slot {
+  mut once : Bool
   mut generation : Int32
   mut handler : ((Bytes) -> DispatchResult)?
 }
@@ -59,6 +62,7 @@ pub struct Inbox {
   priv identity : InboxIdentity
   priv context : Context
   priv slots : Array[Slot]
+  priv mut active_count : Int32
   priv mut closed : Bool
   priv mut disposed : Bool
   priv mut draining : Bool
@@ -82,6 +86,7 @@ pub fn Inbox::new(
     context,
     identity: { marker: Ref(false), },
     slots: [],
+    active_count: 0,
     closed: false,
     disposed: false,
     draining: false,
@@ -100,9 +105,11 @@ pub fn Inbox::subscribe(
   if self.closed || raw_closed(self.context) {
     return None
   }
+  self.active_count += 1
   for i = 0; i < self.slots.length(); i = i + 1 {
     let slot = self.slots[i]
     if slot.handler is None && slot.generation < 2147483647 {
+      slot.once = false
       slot.generation += 1
       slot.handler = Some(handler)
       return Some({
@@ -113,8 +120,20 @@ pub fn Inbox::subscribe(
     }
   }
   let id = self.slots.length()
-  self.slots.push({ generation: 1, handler: Some(handler), })
+  self.slots.push({ once: false, generation: 1, handler: Some(handler), })
   Some({ identity: self.identity, id, generation: 1, })
+}
+
+///|
+/// Expire before the first dispatch, including decoding or handler failure.
+/// Use a separate subscription for progress on the same task.
+pub fn Inbox::subscribe_once(
+  self : Inbox,
+  handler : (Bytes) -> DispatchResult,
+) -> Subscription? {
+  guard self.subscribe(handler) is Some(sub) else { return None }
+  self.slots[sub.id].once = true
+  Some(sub)
 }
 
 ///|
@@ -149,6 +168,7 @@ pub fn Inbox::cancel(self : Inbox, subscription : Subscription) -> Bool {
     return false
   }
   self.slots[subscription.id].handler = None
+  self.active_count -= 1
   true
 }
 
@@ -274,11 +294,40 @@ fn post_result(code : Int32) -> PostResult {
 }
 
 ///|
-pub fn Inbox::wait(self : Inbox, timeout_ms : Int32) -> Int32 {
+#derive(Eq, Debug)
+pub enum WaitResult {
+  Ready
+  TimedOut
+  QueueClosed
+  WaitError
+}
+
+///|
+/// Diagnostic only. Do not pass MoonBit values between native threads.
+pub fn Inbox::is_owner_thread(self : Inbox) -> Bool {
+  !self.disposed && raw_owner(self.context)
+}
+
+///|
+/// Ready takes precedence over native close while accepted data remains.
+pub fn Inbox::wait_status(self : Inbox, timeout_ms : Int32) -> WaitResult {
   if self.disposed {
-    -1
-  } else {
-    raw_wait(self.context, timeout_ms)
+    return QueueClosed
+  }
+  match raw_wait(self.context, timeout_ms) {
+    1 => Ready
+    0 => TimedOut
+    -1 => QueueClosed
+    _ => WaitError
+  }
+}
+
+///|
+pub fn Inbox::wait(self : Inbox, timeout_ms : Int32) -> Int32 {
+  match self.wait_status(timeout_ms) {
+    Ready => 1
+    QueueClosed => -1
+    TimedOut | WaitError => 0
   }
 }
 
@@ -290,6 +339,7 @@ pub fn Inbox::stats(self : Inbox) -> Stats? {
   let native : FixedArray[UInt64] = FixedArray::make(5, 0UL)
   raw_snapshot(self.context, native)
   Some({
+    active_subscriptions: self.active_count,
     accepted: native[0],
     rejected: native[1],
     pending: native[2],
@@ -309,6 +359,7 @@ pub fn Inbox::close(self : Inbox) -> Unit {
     return
   }
   self.closed = true
+  self.active_count = 0
   raw_close(self.context)
   for slot in self.slots {
     slot.handler = None
@@ -350,6 +401,9 @@ pub fn Inbox::drain(
   if self.closed {
     return Closed
   }
+  if !self.is_owner_thread() {
+    return WrongThread
+  }
   self.draining = true
   let mut count = 0
   let mut bytes = 0
@@ -377,6 +431,10 @@ pub fn Inbox::drain(
         self.discarded += 1UL
       }
       Some(run) => {
+        if self.slots[id].once {
+          self.slots[id].handler = None
+          self.active_count -= 1
+        }
         let buffer : FixedArray[Byte] = FixedArray::make(length, 0)
         event_copy(event, buffer)
         event_free(event)
@@ -465,4 +523,15 @@ pub fn decode_u32_le(bytes : Bytes) -> Int32? {
     (bytes[2].to_int() << 16) |
     (bytes[3].to_int() << 24),
   )
+}
+
+///|
+/// Optional wire format: one tag byte followed by an arbitrary binary payload.
+/// The view borrows the received Bytes without allocating a second payload.
+pub fn decode_tagged(bytes : Bytes) -> (Byte, BytesView)? {
+  if bytes.length() == 0 {
+    None
+  } else {
+    Some((bytes[0], bytes[1:]))
+  }
 }

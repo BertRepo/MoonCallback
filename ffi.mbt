@@ -51,7 +51,10 @@ extern "C" fn raw_try_retain(p : Context) -> Bool = "mooncallback_mb_try_retain"
 extern "C" fn raw_closed(p : Context) -> Bool = "mooncallback_is_closed"
 
 ///|
-extern "C" fn raw_wait(p : Context, ms : Int32) -> Int32 = "mooncallback_wait"
+extern "C" fn raw_wait(p : Context, ms : Int32) -> Int32 = "mooncallback_wait_status"
+
+///|
+extern "C" fn raw_owner(p : Context) -> Bool = "mooncallback_is_owner_thread"
 
 ///|
 #borrow(data)

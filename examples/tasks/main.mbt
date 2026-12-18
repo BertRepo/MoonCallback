@@ -18,9 +18,12 @@ extern "C" fn finish(task : Task) -> Int32 = "mooncallback_tasks_finish"
 
 ///|
 fn decode(data : Bytes) -> Result[Int32, String]? {
-  match data {
-    [0, value] => Some(Ok(value.to_int()))
-    [1, 0] => Some(Err("division by zero"))
+  guard @notify.decode_tagged(data) is Some((tag, body)) && body.length() == 1 else {
+    return None
+  }
+  match tag {
+    0 => Some(Ok(body[0].to_int()))
+    1 if body[0] == 0 => Some(Err("division by zero"))
     _ => None
   }
 }

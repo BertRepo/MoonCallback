@@ -43,6 +43,10 @@ mooncallback_result mooncallback_post_final(mooncallback_context *ctx, uint32_t 
 void mooncallback_close(mooncallback_context *ctx);
 /* Snapshot only; a concurrent close can still precede your next post. */
 int mooncallback_is_closed(mooncallback_context *ctx);
+/* For diagnostics only. The creator thread must remain alive. */
+int mooncallback_is_owner_thread(mooncallback_context *ctx);
+/* Same as wait, except -2 identifies an OS wait error. */
+int mooncallback_wait_status(mooncallback_context *ctx, int timeout_ms);
 /* Level-triggered: 1 pending, 0 timeout/wait-system-error, -1 closed+empty.
  * Negative timeout waits indefinitely. Wake-before-wait is safe. */
 int mooncallback_wait(mooncallback_context *ctx, int timeout_ms);

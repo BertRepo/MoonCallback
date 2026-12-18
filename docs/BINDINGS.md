@@ -38,11 +38,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bindings-
 
 ## 谁持有回调数据
 
-`Inbox`、订阅、闭包和 `Lease` 都留在创建它们的线程。库没有运行时线程检查。`inbox.with_producer(sub, start)` 检查订阅所属队列、编号、代次和活动状态，随后把 `Context`、编号和代次交给 `start`。返回 `None` 表示没有调用 `start`，`Some` 里的启动结果仍需检查。
+`Inbox`、订阅、闭包和 `Lease` 都留在创建它们的线程。`drain` 在错误的线程上会返回 `WrongThread`，原有穷举匹配需补上此分支。此检查只用于诊断，不能跨线程传递 MoonBit 对象。`inbox.with_producer(sub, start)` 检查订阅所属队列、编号、代次和活动状态，随后把 `Context`、编号和代次交给 `start`。返回 `None` 表示没有调用 `start`，`Some` 里的启动结果仍需检查。
 
 C 端在发布上下文给工作线程前调用 `mooncallback_retain`，把三个参数保存在同一份原生状态中。注册失败也要清理。SDK 回调只调用 `mooncallback_post(ctx, id, generation, ptr, len)` 上报数据，返回 `MOONCALLBACK_ACCEPTED` 时复制已完成。只复制结构体会保留其中的指针地址，字符串和变长数组要先编码。回调线程不能持有 MoonBit 对象或执行 MoonBit 引用计数操作。
 
 同一个队列按持锁入队的顺序派发。多线程任务可能乱序完成。可以每个任务使用独立订阅，也可以在共享订阅的载荷中携带任务编号。`subscribe_typed` 的解码器返回 `None` 时计入 `decode_errors` 和 `discarded`，处理函数返回 `false` 时计入 `handler_errors` 和 `delivered`。`decode_u32_le` 保留 32 位位模式，返回带符号的 `Int32`。
+
+`subscribe_once` 在第一条匹配消息进入回调前就撤销订阅，解码或处理失败也不会重试。进度消息请使用另一个订阅。`stats().active_subscriptions` 统计仍注册的处理函数数量，不能据此判断原生任务是否已结束。
+
+需要区分消息类型时可用 `decode_tagged`。第一个字节是自定义标签，剩余部分为 `BytesView`，允许空载荷。没有标签的空消息返回 `None`。此格式只在选用该解码器时生效。参见[并行任务](../examples/tasks/main.mbt)。
 
 ## 下载进度和完成通知怎么分开
 
@@ -70,7 +74,7 @@ C 端在发布上下文给工作线程前调用 `mooncallback_retain`，把三�
 
 ## 接入已有事件循环
 
-`wait(ms)` 只等待。1 表示有消息，0 表示超时或等待系统出错，-1 表示关闭且已空。负超时会无限等待。`drain(max_events=256, max_bytes=1048576)` 执行派发。正字节预算允许最后一条越界，保证大消息能前进。丢弃也消耗预算，重入返回 `Reentrant`。
+`wait_status(ms)` 返回 `Ready`、`TimedOut`、`QueueClosed` 或 `WaitError`。C 端 `mooncallback_wait_status` 对应 1、0、-1、-2。兼容接口 `wait(ms)` 只等待。1 表示有消息，0 表示超时或等待系统出错，-1 表示关闭且已空。负超时会无限等待。`drain(max_events=256, max_bytes=1048576)` 执行派发。正字节预算允许最后一条越界，保证大消息能前进。丢弃也消耗预算，重入返回 `Reentrant`。
 
 宿主已有等待循环时，用 `acquire_lease()` 保持上下文有效。Linux 将 `mooncallback_poll_fd(ctx)` 注册为 `POLLIN`，Windows 把 `mooncallback_wait_handle(ctx)` 加入 `WaitForMultipleObjects`。创建失败分别返回 -1 和 NULL，可退回 `wait`。队列非空或已关闭时持续就绪，分批处理不会漏掉剩余消息。只观察信号，禁止自行读取、复位或关闭。退出时先移除监听，再释放 lease。
 
