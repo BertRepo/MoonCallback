@@ -4,33 +4,8 @@ use std::ptr;
 use std::sync::mpsc;
 use std::thread;
 
-// mooncallback.h, ABI v1. The opaque pointer never refers to a MoonBit object.
-extern "C" {
-    fn nn_retain(ctx: *mut c_void);
-    fn nn_release(ctx: *mut c_void);
-    fn nn_post(ctx: *mut c_void, id: u32, generation: u32, data: *const u8, len: usize) -> i32;
-}
-
-struct Context(*mut c_void);
-
-// SAFETY: nn_post and nn_release support foreign threads. We move one owned reference.
-unsafe impl Send for Context {}
-
-impl Drop for Context {
-    fn drop(&mut self) {
-        unsafe { nn_release(self.0) }
-    }
-}
-
-impl Context {
-    fn post(&self, id: u32, generation: u32) -> i32 {
-        let mut source = *b"Rust\0post";
-        let result = unsafe { nn_post(self.0, id, generation, source.as_ptr(), source.len()) };
-        source.fill(0);
-        std::hint::black_box(&source);
-        result
-    }
-}
+mod context;
+use context::Context;
 
 pub struct Worker {
     go: mpsc::Sender<()>,
@@ -41,17 +16,23 @@ pub struct Worker {
 #[no_mangle]
 pub unsafe extern "C" fn nn_rust_start(ctx: *mut c_void, id: u32, generation: u32) -> *mut Worker {
     catch_unwind(|| {
-        nn_retain(ctx);
-        let owned = Context(ctx);
+        let owned = Context::retain(ctx);
         let (go, ready) = mpsc::channel();
-        let thread = thread::spawn(move || {
+        let thread = thread::Builder::new().spawn(move || {
             // The owner can cancel or dispose before authorizing the post.
             if ready.recv().is_err() {
                 return -1;
             }
-            owned.post(id, generation)
+            let mut source = *b"Rust\0post";
+            let result = owned.post(id, generation, &source);
+            source.fill(0);
+            std::hint::black_box(&source);
+            result
         });
-        Box::into_raw(Box::new(Worker { go, thread }))
+        match thread {
+            Ok(thread) => Box::into_raw(Box::new(Worker { go, thread })),
+            Err(_) => ptr::null_mut(),
+        }
     })
     .unwrap_or(ptr::null_mut())
 }

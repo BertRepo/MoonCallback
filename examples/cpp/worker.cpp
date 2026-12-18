@@ -1,19 +1,16 @@
-#include "../../mooncallback.h"
+#include "context.hpp"
 #include <future>
-#include <memory>
 #include <stdexcept>
 #include <thread>
 #include <utility>
 
 namespace {
-using Context = std::unique_ptr<nn_context, decltype(&nn_release)>;
-
 struct Worker {
   std::promise<bool> gate;
   int32_t result = -1;
   std::thread thread;
 
-  Worker(Context ctx, int32_t id, int32_t gen)
+  Worker(mooncallback::Context ctx, int32_t id, int32_t gen)
       : thread([this, ctx = std::move(ctx), id, gen, ready = gate.get_future()]() mutable noexcept {
           try {
             if (ready.get()) throw std::runtime_error("sample failure");
@@ -30,9 +27,7 @@ struct Worker {
 
 extern "C" void *nn_cpp_start(nn_context *ctx, int32_t id, int32_t gen) noexcept {
   try {
-    nn_retain(ctx);
-    Context owned(ctx, nn_release);
-    return new Worker(std::move(owned), id, gen);
+    return new Worker(mooncallback::retain(ctx), id, gen);
   } catch (...) {
     return nullptr;
   }
