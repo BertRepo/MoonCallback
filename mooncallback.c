@@ -32,7 +32,7 @@ typedef pthread_cond_t condition;
 #define unlock pthread_mutex_unlock
 #endif
 struct nn_event {
-  struct nn_event *next;
+  struct nn_event *next, *prev, *bucket_next;
   uint32_t id, generation;
   int latest;
   size_t len;
@@ -50,6 +50,8 @@ struct nn_context {
   int closed;
   uint64_t accepted, rejected, coalesced;
   nn_event *head, *tail;
+  nn_event **progress, *fallback;
+  size_t buckets;
 };
 nn_context *nn_create(size_t items, size_t bytes, size_t max_message) {
   nn_context *q;
@@ -140,6 +142,8 @@ void nn_release(nn_context *q) {
   pthread_cond_destroy(&q->changed);
   pthread_mutex_destroy(&q->mu);
 #endif
+  if (q->progress != &q->fallback)
+    free(q->progress);
   free(q);
 }
 /* Under mu the signal mirrors (head || closed). Only the queue consumes it.
@@ -193,13 +197,26 @@ static void wake(nn_context *q) {
   pthread_cond_broadcast(&q->changed);
 #endif
 }
-static void unlink_event(nn_context *q, nn_event *prev, nn_event *e) {
-  if (prev)
-    prev->next = e->next;
+/* Only pending progress is indexed. Allocate once on first use, with a
+ * single chain as the fallback if the optional bucket array cannot fit. */
+static nn_event **bucket(nn_context *q, uint32_t id) {
+  return &q->progress[id % q->buckets];
+}
+static void unlink_event(nn_context *q, nn_event *e) {
+  if (e->latest) {
+    nn_event **link = bucket(q, e->id);
+    while (*link != e)
+      link = &(*link)->bucket_next;
+    *link = e->bucket_next;
+  }
+  if (e->prev)
+    e->prev->next = e->next;
   else
     q->head = e->next;
-  if (q->tail == e)
-    q->tail = prev;
+  if (e->next)
+    e->next->prev = e->prev;
+  else
+    q->tail = e->prev;
   q->items--;
   q->bytes -= e->len;
 }
@@ -207,7 +224,7 @@ static void unlink_event(nn_context *q, nn_event *prev, nn_event *e) {
 enum post_mode { FIFO, LATEST, FINAL };
 static nn_result enqueue(nn_context *q, uint32_t id, uint32_t generation,
                          const void *data, size_t len, enum post_mode mode) {
-  nn_event *e, *old = NULL, *prev = NULL;
+  nn_event *e, *old = NULL;
   int was_empty = !q->head;
   if (q->closed)
     return NN_CLOSED;
@@ -216,9 +233,17 @@ static nn_result enqueue(nn_context *q, uint32_t id, uint32_t generation,
   if (len > q->max_message || len > q->max_bytes || len > SIZE_MAX - sizeof(*e))
     return NN_OVERSIZE;
   int full = q->items >= q->max_items || len > q->max_bytes - q->bytes;
-  if (mode == LATEST || (mode == FINAL && full)) {
-    for (old = q->head; old; prev = old, old = old->next)
-      if (old->latest && old->id == id && old->generation == generation)
+  if (mode == LATEST && !q->progress) {
+    q->buckets = q->max_items < 4096 ? q->max_items : 4096;
+    q->progress = calloc(q->buckets, sizeof(*q->progress));
+    if (!q->progress) {
+      q->progress = &q->fallback;
+      q->buckets = 1;
+    }
+  }
+  if (q->progress && (mode == LATEST || (mode == FINAL && full))) {
+    for (old = *bucket(q, id); old; old = old->bucket_next)
+      if (old->id == id && old->generation == generation)
         break;
   }
   if ((!old && q->items >= q->max_items) ||
@@ -232,7 +257,7 @@ static nn_result enqueue(nn_context *q, uint32_t id, uint32_t generation,
   if (len)
     memcpy(e + 1, data, len);
   if (old) {
-    unlink_event(q, prev, old);
+    unlink_event(q, old);
     if (e != old)
       free(old);
     q->coalesced++;
@@ -242,6 +267,12 @@ static nn_result enqueue(nn_context *q, uint32_t id, uint32_t generation,
   e->generation = generation;
   e->len = len;
   e->latest = mode == LATEST;
+  e->prev = q->tail;
+  if (e->latest) {
+    nn_event **link = bucket(q, id);
+    e->bucket_next = *link;
+    *link = e;
+  }
   if (q->tail)
     q->tail->next = e;
   else
@@ -343,7 +374,7 @@ nn_event *nn_pop(nn_context *q) {
   lock(&q->mu);
   e = q->head;
   if (e) {
-    unlink_event(q, NULL, e);
+    unlink_event(q, e);
     if (!q->head && !q->closed)
       set_ready(q, 0);
   }
@@ -374,17 +405,15 @@ nn_context *nn_mb_create(int a, int b, int c) {
 }
 int nn_is_null(void *p) { return p == NULL; }
 uint64_t nn_mb_discard(nn_context *q, int id, int generation) {
-  nn_event *e, *next, *prev = NULL;
+  nn_event *e, *next;
   uint64_t removed = 0;
   lock(&q->mu);
   for (e = q->head; e; e = next) {
     next = e->next;
     if (e->id == (uint32_t)id && e->generation == (uint32_t)generation) {
-      unlink_event(q, prev, e);
+      unlink_event(q, e);
       free(e);
       removed++;
-    } else {
-      prev = e;
     }
   }
   if (removed && !q->head && !q->closed)

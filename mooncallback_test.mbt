@@ -214,3 +214,29 @@ test "completion can reclaim only its pending progress under pressure" {
   assert_true(q.drain() is Drained(2))
   assert_eq(seen, [b"abc", b"ok", b"3", b"end"])
 }
+
+///|
+test "progress index isolates reused IDs and removes the right generation" {
+  let q = @mooncallback.Inbox::new(items=2).unwrap()
+  defer ignore(q.dispose())
+  let old = q.subscribe(fn(_) { abort("stale") }).unwrap()
+  assert_true(q.try_post_latest(old, b"old") is Accepted)
+  assert_true(q.cancel(old))
+  let seen = []
+  let fresh = q
+    .subscribe(fn(data) {
+      seen.push(data)
+      Delivered
+    })
+    .unwrap()
+  assert_eq(old.id, fresh.id)
+  assert_true(q.try_post_latest(fresh, b"new") is Accepted)
+  assert_true(q.try_post_final(old, b"late") is Accepted)
+  assert_true(q.try_post_latest(fresh, b"now") is Accepted)
+  assert_true(q.drain() is Drained(2))
+  assert_eq(seen, [b"now"])
+  assert_eq(q.stats().unwrap().coalesced, 2UL)
+  assert_true(q.try_post_latest(fresh, b"more") is Accepted)
+  assert_true(q.cancel_and_discard(fresh))
+  assert_eq(q.wait(0), 0)
+}

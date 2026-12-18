@@ -32,7 +32,7 @@ nn_result nn_post(nn_context *ctx, uint32_t id, uint32_t generation,
                   const void *data, size_t len);
 /* For replaceable state only. Move the new sample to the tail, superseding
  * only a pending nn_post_latest with the same id AND generation. On failure
- * keep the old sample. Linear scan under the lock. */
+ * keep the old sample. Lookup uses a bounded bucket array under the lock. */
 nn_result nn_post_latest(nn_context *ctx, uint32_t id, uint32_t generation,
                          const void *data, size_t len);
 /* Like nn_post. Only if full, try replacing this generation's pending
