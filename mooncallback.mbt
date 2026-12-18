@@ -222,6 +222,27 @@ pub fn Inbox::try_post_latest(
   subscription : Subscription,
   data : Bytes,
 ) -> PostResult {
+  self.post_update(subscription, data, raw_post_latest)
+}
+
+///|
+/// Prefer normal FIFO delivery. If full, reclaim only this subscription's
+/// pending progress. Check the result: the completion can still be rejected.
+pub fn Inbox::try_post_final(
+  self : Inbox,
+  subscription : Subscription,
+  data : Bytes,
+) -> PostResult {
+  self.post_update(subscription, data, raw_post_final)
+}
+
+///|
+fn Inbox::post_update(
+  self : Inbox,
+  subscription : Subscription,
+  data : Bytes,
+  send : (Context, Int32, Int32, Bytes, Int32) -> Int32,
+) -> PostResult {
   if self.identity != subscription.identity {
     return InvalidPayload
   }
@@ -229,7 +250,7 @@ pub fn Inbox::try_post_latest(
     return InboxClosed
   }
   post_result(
-    raw_post_latest(
+    send(
       self.context,
       subscription.id,
       subscription.generation,

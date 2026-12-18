@@ -79,3 +79,13 @@ extern "C" fn raw_discard(
   id : Int32,
   generation : Int32,
 ) -> UInt64 = "nn_mb_discard"
+
+///|
+#borrow(data)
+extern "C" fn raw_post_final(
+  p : Context,
+  id : Int32,
+  generation : Int32,
+  data : Bytes,
+  len : Int32,
+) -> Int32 = "nn_mb_post_final"

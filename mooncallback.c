@@ -204,8 +204,9 @@ static void unlink_event(nn_context *q, nn_event *prev, nn_event *e) {
   q->bytes -= e->len;
 }
 
+enum post_mode { FIFO, LATEST, FINAL };
 static nn_result enqueue(nn_context *q, uint32_t id, uint32_t generation,
-                         const void *data, size_t len, int latest) {
+                         const void *data, size_t len, enum post_mode mode) {
   nn_event *e, *old = NULL, *prev = NULL;
   int was_empty = !q->head;
   if (q->closed)
@@ -214,7 +215,8 @@ static nn_result enqueue(nn_context *q, uint32_t id, uint32_t generation,
     return NN_INVALID;
   if (len > q->max_message || len > q->max_bytes || len > SIZE_MAX - sizeof(*e))
     return NN_OVERSIZE;
-  if (latest) {
+  int full = q->items >= q->max_items || len > q->max_bytes - q->bytes;
+  if (mode == LATEST || (mode == FINAL && full)) {
     for (old = q->head; old; prev = old, old = old->next)
       if (old->latest && old->id == id && old->generation == generation)
         break;
@@ -239,7 +241,7 @@ static nn_result enqueue(nn_context *q, uint32_t id, uint32_t generation,
   e->id = id;
   e->generation = generation;
   e->len = len;
-  e->latest = latest;
+  e->latest = mode == LATEST;
   if (q->tail)
     q->tail->next = e;
   else
@@ -256,10 +258,10 @@ static nn_result enqueue(nn_context *q, uint32_t id, uint32_t generation,
 }
 
 static nn_result post(nn_context *q, uint32_t id, uint32_t generation,
-                      const void *data, size_t len, int latest) {
+                      const void *data, size_t len, enum post_mode mode) {
   nn_result result;
   lock(&q->mu);
-  result = enqueue(q, id, generation, data, len, latest);
+  result = enqueue(q, id, generation, data, len, mode);
   if (result != NN_ACCEPTED)
     q->rejected++;
   unlock(&q->mu);
@@ -268,12 +270,16 @@ static nn_result post(nn_context *q, uint32_t id, uint32_t generation,
 
 nn_result nn_post(nn_context *q, uint32_t id, uint32_t generation,
                   const void *data, size_t len) {
-  return post(q, id, generation, data, len, 0);
+  return post(q, id, generation, data, len, FIFO);
 }
 
 nn_result nn_post_latest(nn_context *q, uint32_t id, uint32_t generation,
                          const void *data, size_t len) {
-  return post(q, id, generation, data, len, 1);
+  return post(q, id, generation, data, len, LATEST);
+}
+nn_result nn_post_final(nn_context *q, uint32_t id, uint32_t generation,
+                        const void *data, size_t len) {
+  return post(q, id, generation, data, len, FINAL);
 }
 void nn_close(nn_context *q) {
   lock(&q->mu);
@@ -398,6 +404,10 @@ int nn_mb_post(nn_context *q, int id, int generation, const unsigned char *p,
 int nn_mb_post_latest(nn_context *q, int id, int generation, const unsigned char *p,
                       int n) {
   return nn_post_latest(q, id, generation, p, (size_t)n);
+}
+int nn_mb_post_final(nn_context *q, int id, int generation, const unsigned char *p,
+                     int n) {
+  return nn_post_final(q, id, generation, p, (size_t)n);
 }
 void nn_mb_snapshot5(nn_context *q, uint64_t *out) {
   lock(&q->mu);

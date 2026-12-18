@@ -12,7 +12,7 @@ struct transfer {
   CURL *easy;
   CURLcode result;
   nn_result completion;
-  int progress_failed;
+  int progress_failed, prefer_final;
 };
 
 static size_t discard(char *data, size_t size, size_t count, void *user) {
@@ -39,17 +39,17 @@ static void *worker(void *user) {
   struct transfer *t = user;
   t->result = curl_easy_perform(t->easy);
   unsigned char failed = t->result != CURLE_OK;
-  t->completion = nn_post(t->ctx, t->id, t->gen, &failed, sizeof failed);
+  t->completion = (t->prefer_final ? nn_post_final : nn_post)(t->ctx, t->id, t->gen, &failed, sizeof failed);
   nn_release(t->ctx);
   return NULL;
 }
 
-int32_t nn_curl_transfer(nn_context *ctx, int32_t id, int32_t gen) {
+int32_t nn_curl_transfer(nn_context *ctx, int32_t id, int32_t gen, int prefer_final) {
   if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return -1;
   int32_t status = -1;
   FILE *file = tmpfile();
   CURL *easy = curl_easy_init();
-  struct transfer t = {.ctx = ctx, .id = id, .gen = gen, .easy = easy};
+  struct transfer t = {.ctx = ctx, .id = id, .gen = gen, .easy = easy, .prefer_final = prefer_final};
   pthread_t thread;
   char url[64];
   if (!easy || !file || ftruncate(fileno(file), 1048576)) goto done;

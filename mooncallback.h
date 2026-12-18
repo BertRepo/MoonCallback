@@ -35,6 +35,10 @@ nn_result nn_post(nn_context *ctx, uint32_t id, uint32_t generation,
  * keep the old sample. Linear scan under the lock. */
 nn_result nn_post_latest(nn_context *ctx, uint32_t id, uint32_t generation,
                          const void *data, size_t len);
+/* Like nn_post. Only if full, try replacing this generation's pending
+ * progress. Failure leaves it intact. Stop sending progress before final. */
+nn_result nn_post_final(nn_context *ctx, uint32_t id, uint32_t generation,
+                        const void *data, size_t len);
 /* Stop new posts; already queued messages remain readable. */
 void nn_close(nn_context *ctx);
 /* Snapshot only; a concurrent close can still precede your next post. */

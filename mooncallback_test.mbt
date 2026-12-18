@@ -181,3 +181,36 @@ test "a queued completion cannot reach the next registration" {
   assert_eq(q.stats().unwrap().discarded, 1UL)
   assert_true(q.dispose())
 }
+
+///|
+test "completion can reclaim only its pending progress under pressure" {
+  let q = @mooncallback.Inbox::new(items=2, bytes=5).unwrap()
+  defer ignore(q.dispose())
+  let seen = []
+  let a = q
+    .subscribe(fn(data) {
+      seen.push(data)
+      Delivered
+    })
+    .unwrap()
+  let b = q
+    .subscribe(fn(data) {
+      seen.push(data)
+      Delivered
+    })
+    .unwrap()
+  assert_true(q.try_post_latest(a, b"1") is Accepted)
+  assert_true(q.try_post(b, b"abc") is Accepted)
+  assert_true(q.try_post_final(b, b"x") is Full)
+  assert_true(q.try_post_final(a, b"xyz") is Full)
+  assert_true(q.try_post_final(a, b"ok") is Accepted)
+  assert_true(q.try_post_latest(a, b"2") is Full)
+  assert_eq(q.stats().unwrap().pending_bytes, 5UL)
+  assert_eq(q.stats().unwrap().coalesced, 1UL)
+  assert_true(q.drain() is Drained(2))
+  assert_eq(seen, [b"abc", b"ok"])
+  assert_true(q.try_post_latest(a, b"3") is Accepted)
+  assert_true(q.try_post_final(a, b"end") is Accepted)
+  assert_true(q.drain() is Drained(2))
+  assert_eq(seen, [b"abc", b"ok", b"3", b"end"])
+}
