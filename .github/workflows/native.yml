@@ -1,0 +1,31 @@
+name: MoonCallback native
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native SDK dependencies
+        run: sudo apt-get update && sudo apt-get install -y gcc g++ rustc libsdl2-dev libglib2.0-dev libcurl4-openssl-dev pkg-config
+      - name: Install checksum-pinned isolated MoonBit RC1
+        run: bash scripts/install-ci-toolchain.sh
+      - name: MoonBit, independent consumer, native stress and ASan/UBSan
+        run: bash scripts/verify-linux.sh
+      - name: Unpack the module and build an external C adapter
+        run: bash scripts/verify-package-linux.sh
+      - name: C++ and Rust worker lifetimes
+        run: |
+          bash scripts/verify-cpp-linux.sh
+          bash scripts/verify-rust-linux.sh
+      - name: Coalesce libcurl progress during a local file transfer
+        run: bash scripts/verify-curl-linux.sh
+      - name: GLib pool completion order and backpressure
+        run: bash scripts/verify-glib-linux.sh
+      - name: SDL foreign thread and owner pump
+        run: bash scripts/verify-sdl-linux.sh
+      - name: Native producer lifecycle with ThreadSanitizer
+        run: bash scripts/verify-tsan-linux.sh
