@@ -1,0 +1,7 @@
+import {
+  "mooncallback/mooncallback" @notify,
+}
+
+options(
+  "native-stub": [ "fixture.c" ],
+)

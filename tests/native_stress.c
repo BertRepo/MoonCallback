@@ -1,0 +1,450 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include "../mooncallback.h"
+#ifdef NDEBUG
+#undef NDEBUG /* These tests execute API calls inside assertions. */
+#endif
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+extern void *nn_fixture_start(nn_context *, int, int, int);
+extern void nn_fixture_join(void *);
+#ifdef _WIN32
+#include <windows.h>
+typedef HANDLE test_thread;
+#define THREAD_FN DWORD WINAPI
+static test_thread launch(LPTHREAD_START_ROUTINE run, void *arg) {
+  HANDLE thread = CreateThread(NULL, 0, run, arg, 0, NULL);
+  assert(thread);
+  return thread;
+}
+static void join(test_thread thread) {
+  assert(WaitForSingleObject(thread, INFINITE) == WAIT_OBJECT_0);
+  assert(CloseHandle(thread));
+}
+static void delay(void) { Sleep(50); }
+#else
+#include <pthread.h>
+#include <time.h>
+typedef pthread_t test_thread;
+#define THREAD_FN void *
+static test_thread launch(void *(*run)(void *), void *arg) {
+  pthread_t thread;
+  assert(pthread_create(&thread, NULL, run, arg) == 0);
+  return thread;
+}
+static void join(test_thread thread) {
+  assert(pthread_join(thread, NULL) == 0);
+}
+static void delay(void) {
+  struct timespec interval = {0, 50000000L};
+  nanosleep(&interval, NULL);
+}
+#endif
+
+#ifdef _WIN32
+typedef HANDLE wait_source;
+static wait_source borrow_source(nn_context *q) {
+  HANDLE source = nn_wait_handle(q);
+  assert(source != NULL);
+  return source;
+}
+static void check_ready(wait_source source, int ready) {
+  DWORD expected = ready ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
+  assert(WaitForSingleObject(source, 0) == expected);
+}
+#elif defined(__linux__)
+#include <poll.h>
+typedef int wait_source;
+static wait_source borrow_source(nn_context *q) {
+  int source = nn_poll_fd(q);
+  assert(source >= 0);
+  return source;
+}
+static void check_ready(wait_source source, int ready) {
+  struct pollfd pfd = {source, POLLIN, 0};
+  assert(poll(&pfd, 1, 0) == ready);
+  assert(pfd.revents == (ready ? POLLIN : 0));
+}
+#endif
+
+#if defined(_WIN32) || defined(__linux__)
+static void test_wait_source(void) {
+  nn_context *q = nn_create(2, 2, 1);
+  wait_source source;
+  nn_event *e;
+  assert(q);
+  source = borrow_source(q);
+  check_ready(source, 0);
+  assert(nn_post(q, 1, 1, "a", 1) == NN_ACCEPTED);
+  check_ready(source, 1);
+  assert(nn_post(q, 1, 1, "b", 1) == NN_ACCEPTED);
+  e = nn_pop(q);
+  assert(e);
+  nn_event_free(e);
+  check_ready(source, 1);
+  e = nn_pop(q);
+  assert(e);
+  nn_event_free(e);
+  check_ready(source, 0);
+  nn_close(q);
+  check_ready(source, 1);
+  check_ready(source, 1);
+  assert(nn_wait(q, 0) == -1);
+  nn_release(q);
+
+  q = nn_create(1, 1, 1);
+  assert(q && nn_post(q, 1, 1, NULL, 0) == NN_ACCEPTED);
+  source = borrow_source(q);
+  check_ready(source, 1);
+  nn_close(q);
+  check_ready(source, 1);
+  e = nn_pop(q);
+  assert(e);
+  nn_event_free(e);
+  check_ready(source, 1); /* Last pop must not reset a closed source. */
+  assert(nn_wait(q, 0) == -1);
+  nn_release(q);
+  q = nn_create(1, 1, 1);
+  assert(q);
+  nn_close(q);
+  source = borrow_source(q);
+  check_ready(source,
+              1); /* Lazy creation must also observe an earlier close. */
+  nn_release(q);
+  puts("native wait source: level readiness, lazy acquisition and sticky close "
+       "passed");
+}
+#endif
+
+static THREAD_FN delayed_post(void *arg) {
+  nn_context *q = (nn_context *)arg;
+  delay();
+  assert(nn_post(q, 1, 1, "wake", 4) == NN_ACCEPTED);
+  nn_release(q);
+  return 0;
+}
+static THREAD_FN delayed_close(void *arg) {
+  nn_context *q = (nn_context *)arg;
+  delay();
+  nn_close(q);
+  nn_release(q);
+  return 0;
+}
+static void test_wait(void) {
+  nn_context *q = nn_create(2, 8, 4);
+  test_thread thread;
+  nn_event *e;
+  assert(q);
+  nn_retain(q);
+  thread = launch(delayed_post, q);
+  assert(nn_wait(q, -1) == 1);
+  e = nn_pop(q);
+  assert(e && nn_event_length(e) == 4 &&
+         memcmp(nn_event_data(e), "wake", 4) == 0);
+  nn_event_free(e);
+  join(thread);
+  assert(nn_wait(q, 2) == 0);
+  nn_retain(q);
+  thread = launch(delayed_close, q);
+  assert(nn_wait(q, -1) == -1);
+  join(thread);
+  assert(nn_wait(q, 0) == -1);
+  nn_release(q);
+  puts("native wait: delayed post and close wake indefinite wait; finite "
+       "timeout passed");
+}
+
+static void test_capacity(void) {
+  unsigned char copy[4] = {1, 2, 3, 4};
+  nn_context *q = nn_create(2, 4, 8);
+  nn_event *e;
+  assert(q);
+  assert(nn_post(q, 0, 0, "12345", 5) == NN_OVERSIZE);
+  assert(nn_post(q, 0, 0, NULL, 1) == NN_INVALID);
+  assert(nn_post(q, 7, 9, copy, 4) == NN_ACCEPTED);
+  memset(copy, 0, 4);
+  assert(nn_post(q, 0, 0, "a", 1) == NN_FULL); /* byte limit only */
+  assert(nn_wait(q, 0) == 1);
+  e = nn_pop(q);
+  assert(e && nn_event_id(e) == 7 && nn_event_generation(e) == 9 &&
+         nn_event_length(e) == 4);
+  assert(memcmp(nn_event_data(e), "\x01\x02\x03\x04", 4) == 0);
+  nn_event_free(e);
+  assert(nn_post(q, 0, 0, "a", 1) == NN_ACCEPTED); /* retry after drain */
+  assert(nn_post(q, 1, 0, NULL, 0) == NN_ACCEPTED);
+  assert(nn_post(q, 2, 0, NULL, 0) == NN_FULL); /* item limit only */
+  nn_close(q);
+  assert(nn_post(q, 0, 0, NULL, 0) == NN_CLOSED);
+  assert(nn_counter(q, 0) == 3 && nn_counter(q, 1) == 5);
+  assert(nn_counter(q, 2) == 2 && nn_counter(q, 3) == 1);
+  assert(nn_wait(q, -1) == 1 && nn_wait(q, 0) == 1);
+  e = nn_pop(q);
+  assert(e && nn_event_length(e) == 1 && nn_event_data(e)[0] == 'a');
+  nn_event_free(e);
+  assert(nn_wait(q, 0) == 1 && nn_counter(q, 3) == 0);
+  e = nn_pop(q);
+  assert(e && nn_event_id(e) == 1 && nn_event_length(e) == 0);
+  nn_event_free(e);
+  assert(nn_wait(q, 0) == -1 && nn_pop(q) == NULL);
+  nn_release(q);
+  q = nn_create(2, 8, 4);
+  assert(q && nn_post(q, 0, 0, "12345", 5) == NN_OVERSIZE);
+  nn_release(q);
+  puts("native capacity: oversize, retryable overload and pending before "
+       "closed passed");
+}
+
+enum { PRODUCERS = 4, ATTEMPTS = 100000 };
+typedef struct producer {
+  nn_context *q;
+  uint32_t id;
+  unsigned char accepted[ATTEMPTS];
+} producer;
+static THREAD_FN produce(void *arg) {
+  producer *p = (producer *)arg;
+  uint32_t i;
+  for (i = 0; i < ATTEMPTS; i++) {
+    unsigned char bytes[4] = {(unsigned char)i, (unsigned char)(i >> 8),
+                              (unsigned char)(i >> 16), (unsigned char)p->id};
+    nn_result result = nn_post(p->q, p->id, 10 + p->id, bytes, sizeof(bytes));
+    assert(result == NN_ACCEPTED || result == NN_FULL);
+    p->accepted[i] = (unsigned char)(result == NN_ACCEPTED);
+  }
+  nn_release(p->q);
+  return 0;
+}
+static void test_stress(void) {
+  static producer producers[PRODUCERS];
+  static unsigned char seen[PRODUCERS][ATTEMPTS];
+  uint32_t next[PRODUCERS] = {0};
+  test_thread workers[PRODUCERS];
+  nn_context *q = nn_create(32, 128, 4);
+  uint64_t delivered = 0, accepted, rejected;
+  uint32_t i;
+  assert(q);
+  for (i = 0; i < PRODUCERS; i++) {
+    producers[i].q = q;
+    producers[i].id = i;
+    nn_retain(q);
+    workers[i] = launch(produce, &producers[i]);
+  }
+  /* Do not drain until the bounded queue has actually rejected a post. */
+  while (nn_counter(q, 1) == 0) {
+    assert(nn_counter(q, 2) <= 32);
+  }
+  assert(nn_counter(q, 2) == 32 && nn_counter(q, 3) == 128);
+  for (;;) {
+    nn_event *e;
+    int done = nn_counter(q, 0) + nn_counter(q, 1) == PRODUCERS * ATTEMPTS;
+    if (!done)
+      assert(nn_wait(q, 10) >= 0);
+    while ((e = nn_pop(q)) != NULL) {
+      uint32_t id = nn_event_id(e), seq;
+      const unsigned char *bytes = nn_event_data(e);
+      assert(id < PRODUCERS && nn_event_generation(e) == 10 + id &&
+             nn_event_length(e) == 4);
+      assert(bytes[3] == id);
+      seq = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
+            ((uint32_t)bytes[2] << 16);
+      assert(seq < ATTEMPTS && seq >= next[id] && !seen[id][seq]);
+      next[id] = seq + 1;
+      seen[id][seq] = 1;
+      delivered++;
+      nn_event_free(e);
+    }
+    if (done)
+      break;
+  }
+  for (i = 0; i < PRODUCERS; i++) {
+    join(workers[i]);
+    /* Producers write their own results. Only read them after join. */
+    assert(memcmp(producers[i].accepted, seen[i], sizeof(seen[i])) == 0);
+  }
+  accepted = nn_counter(q, 0);
+  rejected = nn_counter(q, 1);
+  assert(accepted == delivered && rejected > 0 &&
+         accepted + rejected == PRODUCERS * ATTEMPTS);
+  assert(nn_counter(q, 2) == 0 && nn_counter(q, 3) == 0);
+  printf("native stress: attempted=%d accepted=%llu rejected=%llu "
+         "delivered=%llu\n",
+         PRODUCERS * ATTEMPTS, (unsigned long long)accepted,
+         (unsigned long long)rejected, (unsigned long long)delivered);
+  nn_release(q);
+}
+#ifdef __linux__
+#include <unistd.h>
+enum cancel_op { WAIT_FOREVER, WAIT_TIMED, SIGNAL_POST, SIGNAL_CLOSE, RESET_POP };
+static pthread_barrier_t cancel_gate;
+static enum cancel_op operation;
+static void *cancel_worker(void *arg) {
+  nn_context *q = arg;
+  /* A barrier is not a cancellation point. Deliver the pending request at
+   * the wait, or after the whole readiness transition has completed. */
+  pthread_barrier_wait(&cancel_gate);
+  switch (operation) {
+  case WAIT_FOREVER:
+  case WAIT_TIMED:
+    (void)nn_wait(q, operation == WAIT_FOREVER ? -1 : 60000);
+    assert(0 && "wait returned before cancellation");
+    break;
+  case SIGNAL_POST:
+    assert(nn_post(q, 1, 1, NULL, 0) == NN_ACCEPTED);
+    break;
+  case SIGNAL_CLOSE:
+    nn_close(q);
+    break;
+  case RESET_POP:
+    nn_event_free(nn_pop(q));
+    break;
+  }
+  pthread_testcancel();
+  return NULL;
+}
+static void test_cancel(void) {
+  alarm(15); /* Bound both a stuck join and a lock left held after join. */
+  assert(!pthread_barrier_init(&cancel_gate, NULL, 2));
+  for (operation = WAIT_FOREVER; operation <= RESET_POP; operation++) {
+    nn_context *q = nn_create(1, 1, 1);
+    void *status;
+    assert(q);
+    int fd = borrow_source(q);
+    if (operation == RESET_POP)
+      assert(nn_post(q, 1, 1, NULL, 0) == NN_ACCEPTED);
+    nn_retain(q);
+    pthread_t t = launch(cancel_worker, q);
+    assert(!pthread_cancel(t));
+    pthread_barrier_wait(&cancel_gate);
+    assert(!pthread_join(t, &status) && status == PTHREAD_CANCELED);
+    nn_release(q); /* Reclaim the worker reference after cancellation. */
+    check_ready(fd, operation == SIGNAL_POST || operation == SIGNAL_CLOSE);
+    assert(nn_wait(q, 0) == (operation == SIGNAL_POST ? 1 :
+                            operation == SIGNAL_CLOSE ? -1 : 0));
+    nn_close(q);
+    check_ready(fd, 1);
+    nn_release(q);
+  }
+  assert(!pthread_barrier_destroy(&cancel_gate));
+  alarm(0);
+  puts("native cancellation: both waits and eventfd post/close/pop passed");
+}
+#endif
+
+static void expect_sample(nn_context *q, uint32_t id, uint32_t generation,
+                          const char *data) {
+  nn_event *e = nn_pop(q);
+  assert(e && nn_event_id(e) == id && nn_event_generation(e) == generation);
+  assert(nn_event_length(e) == strlen(data));
+  assert(!memcmp(nn_event_data(e), data, strlen(data)));
+  nn_event_free(e);
+}
+static void test_latest(void) {
+  nn_context *q = nn_create(4, 8, 8);
+  char data[] = "last";
+  assert(q);
+#if defined(_WIN32) || defined(__linux__)
+  wait_source source = borrow_source(q);
+  check_ready(source, 0);
+#endif
+  assert(nn_post_latest(q, 1, 1, "a", 1) == NN_ACCEPTED);
+  assert(nn_post(q, 1, 1, "b", 1) == NN_ACCEPTED);
+  assert(nn_post_latest(q, 2, 1, "c", 1) == NN_ACCEPTED);
+  assert(nn_post_latest(q, 1, 2, "d", 1) == NN_ACCEPTED);
+  assert(nn_post_latest(q, 1, 1, data, 4) == NN_ACCEPTED);
+  memset(data, 0, sizeof(data));
+  assert(nn_post_latest(q, 1, 1, "123456", 6) == NN_FULL);
+  assert(nn_post_latest(q, 2, 2, NULL, 0) == NN_FULL);
+  assert(nn_counter(q, 0) == 5 && nn_counter(q, 1) == 2);
+  assert(nn_counter(q, 2) == 4 && nn_counter(q, 3) == 7);
+  assert(nn_counter(q, 4) == 1 && nn_wait(q, 0) == 1);
+  expect_sample(q, 1, 1, "b");
+  expect_sample(q, 2, 1, "c");
+  expect_sample(q, 1, 2, "d");
+#if defined(_WIN32) || defined(__linux__)
+  check_ready(source, 1);
+#endif
+  expect_sample(q, 1, 1, "last");
+  assert(nn_wait(q, 0) == 0 && nn_counter(q, 3) == 0);
+#if defined(_WIN32) || defined(__linux__)
+  check_ready(source, 0);
+#endif
+  nn_close(q);
+  assert(nn_post_latest(q, 1, 1, NULL, 0) == NN_CLOSED);
+  nn_release(q);
+}
+
+typedef struct {
+  nn_context *q;
+  uint32_t id;
+} sampler;
+static THREAD_FN sample_worker(void *arg) {
+  sampler *p = arg;
+  uint32_t i;
+  for (i = 0; i < ATTEMPTS; i++)
+    assert(nn_post_latest(p->q, p->id, 1, &i, sizeof(i)) == NN_ACCEPTED);
+  nn_release(p->q);
+  return 0;
+}
+static void test_latest_stress(void) {
+  sampler workers[PRODUCERS];
+  test_thread threads[PRODUCERS];
+  nn_context *q = nn_create(PRODUCERS, PRODUCERS * 4, 4);
+  uint32_t i, seen = 0;
+  assert(q);
+  for (i = 0; i < PRODUCERS; i++) {
+    workers[i].q = q;
+    workers[i].id = i;
+    nn_retain(q);
+    threads[i] = launch(sample_worker, &workers[i]);
+  }
+  for (i = 0; i < PRODUCERS; i++)
+    join(threads[i]);
+  assert(nn_counter(q, 0) == PRODUCERS * ATTEMPTS && nn_counter(q, 1) == 0);
+  assert(nn_counter(q, 4) == PRODUCERS * (ATTEMPTS - 1));
+  for (i = 0; i < PRODUCERS; i++) {
+    uint32_t value, id;
+    nn_event *e = nn_pop(q);
+    assert(e && nn_event_length(e) == sizeof(value));
+    id = nn_event_id(e);
+    assert(id < PRODUCERS && !(seen & (1u << id)));
+    seen |= 1u << id;
+    memcpy(&value, nn_event_data(e), sizeof(value));
+    assert(value == ATTEMPTS - 1);
+    nn_event_free(e);
+  }
+  assert(nn_wait(q, 0) == 0 && nn_counter(q, 2) == 0);
+  nn_release(q);
+  printf("native latest: %d updates, %d final samples passed\n",
+         PRODUCERS * ATTEMPTS, PRODUCERS);
+}
+
+int main(void) {
+  int i, round;
+  test_latest();
+  test_latest_stress();
+#ifdef __linux__
+  test_cancel();
+#endif
+  test_capacity();
+  test_wait();
+#if defined(_WIN32) || defined(__linux__)
+  test_wait_source();
+#endif
+  test_stress();
+  for (round = 0; round < 100; round++) {
+    nn_context *q = nn_create(4, 16, 4);
+    void *workers[4];
+    assert(q);
+    for (i = 0; i < 4; i++) {
+      workers[i] = nn_fixture_start(q, i, 1, 1000);
+      assert(workers[i]);
+    }
+    nn_close(q);
+    nn_release(q); /* owner gone; each worker retains a native lease */
+    for (i = 0; i < 4; i++)
+      nn_fixture_join(workers[i]);
+  }
+  puts("native lifecycle: 100 close/release races x 4 workers passed");
+  return 0;
+}

@@ -1,0 +1,21 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "mooncallback/mooncallback/fixture"
+
+import {
+  "mooncallback/mooncallback",
+}
+
+// Values
+pub fn start(@mooncallback.Inbox, @mooncallback.Subscription, Int32) -> Worker?
+
+// Errors
+
+// Types and methods
+pub struct Worker {
+  // private fields
+}
+pub fn Worker::join(Self) -> Unit
+
+// Type aliases
+
+// Traits
