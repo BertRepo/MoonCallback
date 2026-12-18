@@ -1,0 +1,11 @@
+import {
+  "mooncallback/mooncallback" @notify,
+  "moonbitlang/core/debug",
+}
+
+pkgtype(kind: "executable")
+
+options(
+  "native-stub": [ "tasks.c" ],
+  link: { "native": { "cc-link-flags": "-pthread" } },
+)
