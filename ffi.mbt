@@ -45,7 +45,10 @@ extern "C" fn event_free(p : Event) -> Unit = "nn_event_free"
 extern "C" fn raw_snapshot(p : Context, data : FixedArray[UInt64]) -> Unit = "nn_mb_snapshot5"
 
 ///|
-extern "C" fn raw_retain(p : Context) -> Unit = "nn_retain"
+extern "C" fn raw_try_retain(p : Context) -> Bool = "nn_mb_try_retain"
+
+///|
+extern "C" fn raw_closed(p : Context) -> Bool = "nn_is_closed"
 
 ///|
 extern "C" fn raw_wait(p : Context, ms : Int32) -> Int32 = "nn_wait"

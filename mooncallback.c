@@ -95,6 +95,22 @@ nn_context *nn_create(size_t items, size_t bytes, size_t max_message) {
   q->max_message = max_message;
   return q;
 }
+int nn_is_closed(nn_context *q) {
+  lock(&q->mu);
+  int closed = q->closed;
+  unlock(&q->mu);
+  return closed;
+}
+/* Admission and close share a linearization point. Do not hold the lock
+ * across foreign startup code: it may immediately post or close. */
+int nn_mb_try_retain(nn_context *q) {
+  lock(&q->mu);
+  int open = !q->closed;
+  if (open)
+    q->refs++;
+  unlock(&q->mu);
+  return open;
+}
 void nn_retain(nn_context *q) {
   lock(&q->mu);
   q->refs++;

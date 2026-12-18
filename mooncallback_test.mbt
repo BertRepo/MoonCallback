@@ -57,6 +57,41 @@ test "with_producer starts only for a live local subscription" {
 }
 
 ///|
+extern "C" fn close_native(ctx : @mooncallback.Context) -> Unit = "nn_close"
+
+///|
+test "native close stops new work but preserves accepted data" {
+  let q = @mooncallback.Inbox::new().unwrap()
+  defer ignore(q.dispose())
+  let seen = []
+  let sub = q
+    .subscribe(fn(data) {
+      seen.push(data)
+      Delivered
+    })
+    .unwrap()
+  let lease = q.acquire_lease().unwrap()
+  defer ignore(lease.release())
+  assert_true(q.try_post(sub, b"done") is Accepted)
+  close_native(lease.context().unwrap())
+  assert_eq(q.wait(0), 1)
+  let started = Ref(false)
+  let start = fn(_ : @mooncallback.Context, _ : Int32, _ : Int32) {
+    started.val = true
+  }
+  assert_true(q.with_producer(sub, start) is None)
+  assert_true(!started.val)
+  assert_true(q.subscribe(fn(_) { Delivered }) is None)
+  assert_true(q.acquire_lease() is None)
+  assert_true(q.try_post(sub, b"late") is InboxClosed)
+  assert_true(q.drain() is Drained(1))
+  assert_eq(seen, [b"done"])
+  assert_eq(q.wait(0), -1)
+  assert_true(q.with_producer(sub, start) is None)
+  assert_true(q.cancel(sub))
+}
+
+///|
 test "progress replaces only progress and follows earlier completions" {
   let q = @mooncallback.Inbox::new(items=2, bytes=5).unwrap()
   defer ignore(q.dispose())

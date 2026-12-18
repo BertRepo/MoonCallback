@@ -97,7 +97,7 @@ pub fn Inbox::subscribe(
   self : Inbox,
   handler : (Bytes) -> DispatchResult,
 ) -> Subscription? {
-  if self.closed {
+  if self.closed || raw_closed(self.context) {
     return None
   }
   for i = 0; i < self.slots.length(); i = i + 1 {
@@ -387,15 +387,15 @@ pub struct Lease {
 
 ///|
 pub fn Inbox::acquire_lease(self : Inbox) -> Lease? {
-  if self.closed {
+  if self.closed || !raw_try_retain(self.context) {
     return None
   }
-  raw_retain(self.context)
   Some({ context: self.context, released: false, })
 }
 
 ///|
-/// Start a producer only for an active subscription on this inbox. The context
+/// Acquiring the lease admits this start. A concurrent close after admission
+/// may still cause the producer to receive NN_CLOSED. The context
 /// is borrowed until start returns. A producer must retain its own reference
 /// before publishing the pointer to a worker or storing it beyond this call.
 pub fn[T] Inbox::with_producer(
@@ -406,7 +406,7 @@ pub fn[T] Inbox::with_producer(
   if !self.active(subscription) {
     return None
   }
-  let lease = self.acquire_lease().unwrap()
+  guard self.acquire_lease() is Some(lease) else { return None }
   defer ignore(lease.release())
   Some(start(lease.context, subscription.id, subscription.generation))
 }
