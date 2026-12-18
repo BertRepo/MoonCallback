@@ -4,7 +4,7 @@ if not __debug__: raise SystemExit('Run verification without Python -O')
 PORT=int(os.environ.get('NN_PORT','4187'))
 if not 1<=PORT<=65535:raise SystemExit('Set NN_PORT to the actual listening port (1-65535)')
 BASE=f'http://127.0.0.1:{PORT}'
-ROOT=pathlib.Path(__file__).resolve().parents[2]
+ROOT=pathlib.Path(__file__).resolve().parents[3]
 D=ROOT/'.tools/image-demo'
 body=json.dumps({'files':[{'name':'shutdown.jpg','data':base64.b64encode((D/'grace_hopper.jpg').read_bytes()).decode()}]*32}).encode()
 req=urllib.request.Request(BASE+'/api/batch',body,{'Content-Type':'application/json'})

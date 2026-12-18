@@ -10,7 +10,6 @@ git diff --exit-code -- '*.mbti'
 moon check --target native
 moon build --target native
 moon test --target native
-moon run cmd/main --target native
 moon -C examples/consumer run . --target native
 mkdir -p .tools/out
 gcc -std=c11 -Wall -Wextra -Werror -O2 -g -pthread mooncallback.c fixture/fixture.c tests/native_stress.c -o .tools/out/native-stress

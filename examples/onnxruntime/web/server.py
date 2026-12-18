@@ -6,7 +6,7 @@ SHUTTING_DOWN=False
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from PIL import Image, ImageOps, UnidentifiedImageError
 import numpy as np
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+ROOT = pathlib.Path(__file__).resolve().parents[3]
 ASSETS = ROOT / '.tools/image-demo'
 WORKER = ROOT / 'examples/onnxruntime/_build/native/debug/build/example/onnx-image-batch/onnx-image-batch.exe'
 RUNS = ASSETS / 'runs'

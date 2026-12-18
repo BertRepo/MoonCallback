@@ -26,19 +26,26 @@ MoonBit owner 用 `inbox.with_producer` 临时借出 context、订阅 ID 和 gen
 
 ## 可选的本地网页
 
-Linux 用户可在 Python 3.11 或 3.12 虚拟环境中执行以下命令。
+[web/](web/) 包含页面、本地服务、Windows 启停脚本及网页验证脚本。网页和原生验证共用本目录的 `download.py` 与 `build.sh`。Linux 用户可在 Python 3.11 或 3.12 虚拟环境中从仓库根目录执行以下命令。
 
 ```sh
 python3 -m pip install Pillow==11.1.0 numpy==2.3.5
 bash examples/onnxruntime/setup.sh
-python3 examples/onnxruntime/server.py
+python3 examples/onnxruntime/web/server.py
 ```
 
-Windows 用户需要支持 `--cd` 的 WSL 和其中的 Linux 工具链。双击 `启动图片识别.cmd` 启动，双击 `停止图片识别.cmd` 关闭。默认使用 WSL 默认发行版和 PATH 中的 `python`，可以设置 `NN_WSL_DISTRO`、`NN_PYTHON` 和 `MOONCALLBACK_MOON_HOME`（Linux 路径）。若无法导入 Pillow 或 NumPy，启动脚本会尝试安装到项目的 `.tools/image-python`。
+Windows 用户需要支持 `--cd` 的 WSL 和其中的 Linux 工具链。在 `examples/onnxruntime/web/` 下双击 `启动图片识别.cmd` 启动，双击 `停止图片识别.cmd` 关闭。默认使用 WSL 默认发行版和 PATH 中的 `python`，可以设置 `NN_WSL_DISTRO`、`NN_PYTHON` 和 `MOONCALLBACK_MOON_HOME`（Linux 路径）。若无法导入 Pillow 或 NumPy，启动脚本会尝试安装到项目的 `.tools/image-python`。
 
-默认打开 <http://127.0.0.1:4187>，选择 1–32 张图片或试用样图。服务仅监听本机，可按 Ctrl+C 关闭。隔离验收时用 `NN_PORT=0 python3 examples/onnxruntime/server.py` 启动，让系统分配端口。Windows 可在 PowerShell 中先设置 `$env:NN_PORT='0'`，再运行 `./examples/onnxruntime/start.ps1 -NoBrowser`。
+默认打开 <http://127.0.0.1:4187>，选择 1–32 张图片或试用样图。服务仅监听本机，可按 Ctrl+C 关闭。隔离验收时用 `NN_PORT=0 python3 examples/onnxruntime/web/server.py` 启动，让系统分配端口。Windows 可在 PowerShell 中先设置 `$env:NN_PORT='0'`，再运行 `./examples/onnxruntime/web/start.ps1 -NoBrowser`。
 
-在另一个终端将 `NN_PORT` 设置为启动日志中的实际端口，再依次运行 `verify.py` 和 `verify_shutdown.py`。前者检查损坏图片和跨批次隔离，后者会主动关闭该实例，在发现首个输入张量后请求关停，检查推理成功、取消生效、源缓冲区清零及张量删除。此时工作进程可能还未启动，不能据此推断请求发生在 SDK 调用期间。单独运行 `stop.ps1` 也需要相同的实际端口。未设置 `NN_PORT` 时所有脚本默认使用 4187。
+在另一个终端将 `NN_PORT` 设置为启动日志中的实际端口，再从仓库根目录依次运行以下命令。Windows 可将 `python3` 换成 `python`。
+
+```sh
+python3 examples/onnxruntime/web/verify.py
+python3 examples/onnxruntime/web/verify_shutdown.py
+```
+
+`verify.py` 检查损坏图片和跨批次隔离。`verify_shutdown.py` 会主动关闭该实例，在发现首个输入张量后请求关停，检查推理成功、取消生效、源缓冲区清零及张量删除。此时工作进程可能还未启动，不能据此推断请求发生在 SDK 调用期间。单独运行 `examples/onnxruntime/web/stop.ps1` 也需要相同的实际端口。未设置 `NN_PORT` 时所有脚本默认使用 4187。
 
 Python 校正 EXIF 方向、转为 RGB，双线性采样中心区域到 224×224，再按 ImageNet 均值和标准差归一化。原图最多 2400 万像素。临时 float32 张量保存在 `.tools/image-demo/runs` 下，单图结束后删除。进程被强制终止可能留下张量，诊断 JSON 也可能保留，服务停止后可清理。最多同时保留四个运行或收尾中的批次。停止后跳过剩余图片并忽略迟到结果。网页工作进程的 55 秒超时用于故障兜底。
 

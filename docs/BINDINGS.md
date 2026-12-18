@@ -1,11 +1,5 @@
 # 原生库接入
 
-## 原生接口升级
-
-ABI v2 将所有导出函数和类型的前缀从 `nn_` 改为 `mooncallback_`，常量从 `NN_` 改为 `MOONCALLBACK_`。请同时更新头文件、FFI 符号和链接的库，重新编译原生适配器。旧二进制不兼容。原有 MoonBit 投递和订阅方法保持不变。
-
-旧 C/C++ 适配器可以在包含 `mooncallback.h` 前定义 `MOONCALLBACK_ENABLE_LEGACY_NAMES` 以过渡。只对该源文件启用，不能与 nanomsg 头文件混用。默认构建不导出旧符号。
-
 ## 从一个空应用接入
 
 把解压的库和应用分别放在 `lib` 和 `app`。在 `app/moon.work` 写入 `members = ["../lib", "."]`。在应用的 `moon.mod` 加入 `import { "mooncallback/mooncallback@0.1.0" }`，在 `moon.pkg` 加入以下声明。
@@ -16,7 +10,7 @@ pkgtype(kind: "executable")
 options("native-stub": ["device.c"])
 ```
 
-把包内 `mooncallback.h` 复制到 `device.c` 旁。只编译自己的适配器，重复编译库里的 C 文件会造成符号冲突。源码中的 `scripts/verify-package-linux.sh` 会创建这套目录，编译并运行独立消费者。当前验证使用本地工作区，尚未验证从 Mooncakes 安装。
+把包内 `mooncallback.h` 复制到 `device.c` 旁。只编译自己的适配器，重复编译库里的 C 文件会造成符号冲突。源码中的 `scripts/verify-package-linux.sh` 会创建这套目录，编译并运行独立应用。当前验证使用本地工作区，尚未验证从 Mooncakes 安装。
 
 ## 跑通最小示例
 
@@ -24,8 +18,8 @@ options("native-stub": ["device.c"])
 
 ```sh
 moon -C examples/consumer run . --target native
-bash scripts/verify-cpp-linux.sh
-bash scripts/verify-rust-linux.sh
+bash scripts/verify-example-linux.sh cpp
+bash scripts/verify-example-linux.sh rust
 ```
 
 Windows x64 在 Visual Studio 开发者 PowerShell 里使用 MSVC、Rust 的 `x86_64-pc-windows-msvc` 工具链和 MoonBit RC1。
@@ -54,7 +48,7 @@ C 端在发布上下文给工作线程前调用 `mooncallback_retain`，把三�
 
 进度更新在锁内按订阅编号查找索引桶，只替换同一编号和代次的待处理进度，并将新值放到队尾。更新失败保留旧值。普通消息仍逐条排队。`coalesced` 是 `discarded` 中被替换的条数，统计时不要再加一次。若多个线程上报同一任务，最后入队的值可能来自更早的采样，生产方要自行保证顺序。
 
-两个槽可以同时放下一个进度和一条完成通知。只有一个槽时，普通投递可能收到 `MOONCALLBACK_FULL`。若完成结果优先，用 `mooncallback_post_final` 或 `try_post_final`。仅当容量不足时，它才尝试用结果替换同一编号、同一代次的待处理进度。替换后仍放不下则保留原消息，返回 `MOONCALLBACK_FULL`。该接口不会阻止后续进度。C 端应另外保存传输结果，线程退出后仍能查询。libcurl 的进度回调返回 1 会中止传输，不能直接返回队列状态码。源码中运行 `bash scripts/verify-curl-linux.sh` 可离线重现三种情况。
+两个槽可以同时放下一个进度和一条完成通知。只有一个槽时，普通投递可能收到 `MOONCALLBACK_FULL`。若完成结果优先，用 `mooncallback_post_final` 或 `try_post_final`。仅当容量不足时，它才尝试用结果替换同一编号、同一代次的待处理进度。替换后仍放不下则保留原消息，返回 `MOONCALLBACK_FULL`。该接口不会阻止后续进度。C 端应另外保存传输结果，线程退出后仍能查询。libcurl 的进度回调返回 1 会中止传输，不能直接返回队列状态码。源码中运行 `bash scripts/verify-example-linux.sh curl` 可离线重现三种情况。
 
 切换任务时，`cancel` 只撤销订阅。若希望新任务马上使用旧消息占据的容量，调用 `cancel_and_discard`，它会持锁扫描一次并清除该代次的积压。两者都不能阻止 SDK 继续投递。后到消息仍要等 `drain` 清理。
 
@@ -88,7 +82,13 @@ C 端在发布上下文给工作线程前调用 `mooncallback_retain`，把三�
 | C++17 | `unique_ptr` 携带 `mooncallback_release`，随线程所有权移动。异常在原生侧处理 | [引用封装](../examples/cpp/context.hpp) · [工作线程](../examples/cpp/worker.cpp) · [接收结果](../examples/cpp/main.mbt) |
 | Rust | `Context` 持有一个引用，在 `Drop` 中释放。仅允许把该引用移动给线程。可展开的 panic 在 Rust 侧处理 | [引用封装](../examples/rust/context.rs) · [工作线程](../examples/rust/worker.rs) · [接收结果](../examples/rust/main.mbt) |
 
-`finish` 接管示例中的工作线程句柄，每个句柄只能交还一次。示例的负值表示启动或线程错误，不能当作队列状态。`MOONCALLBACK_ACCEPTED` 只保证入队。`MOONCALLBACK_FULL` 可以稍后重试，`MOONCALLBACK_OVERSIZE` 要先缩小数据，`MOONCALLBACK_CLOSED` 应停止发送。`MOONCALLBACK_INVALID` 和 `MOONCALLBACK_NOMEM` 分别说明输入不合法、内存分配失败。完成通知未能入队时还要有独立的结果记录，见 [libcurl 示例](../examples/curl/curl_adapter.c)。
+`finish` 接管示例中的工作线程句柄，每个句柄只能交还一次。示例的负值表示启动或线程错误，不能当作队列状态。投递失败时按[返回值](#队列满了怎么办)处理。
+
+## 原生接口升级
+
+ABI v2 将所有导出函数和类型的前缀从 `nn_` 改为 `mooncallback_`，常量从 `NN_` 改为 `MOONCALLBACK_`。请同时更新头文件、FFI 符号和链接的库，重新编译原生适配器。旧二进制不兼容。原有 MoonBit 投递和订阅方法保持不变。
+
+旧 C/C++ 适配器可以在包含 `mooncallback.h` 前定义 `MOONCALLBACK_ENABLE_LEGACY_NAMES` 以过渡。只对该源文件启用，不能与 nanomsg 头文件混用。默认构建不导出旧符号。
 
 ## 测量回调延迟
 
@@ -98,4 +98,4 @@ moon run cmd/bench --target native --release
 
 第一行来自 1024 条 64 KiB 数据的完整性检查，不参与计时。随后一个原生线程连续发送 20 万条 16 字节消息，MoonBit 线程通过 `wait` 和 `drain` 接收。队列上限为 256 条、4096 字节载荷，其他内存开销另计。每条都检查序号、时间戳和校验值。
 
-`delivered_s` 统计每秒交付数，计入线程启动、满队列重试和校验。`full_retries` 是队列满时让出 CPU 再重试的次数。延迟从最后一次成功投递尝试开始，到 MoonBit 处理函数调用计时函数为止。p50 表示一半消息在这段时间内到达，p99 表示 99%。先前重试耗时不计入这两个分位数。此测试刻意让生产者持续发送，不代表界面刷新速度，也没有测量 gRPC。
+`delivered_s` 统计每秒派发的消息数，计入线程启动、满队列重试和校验。`full_retries` 是队列满时让出 CPU 再重试的次数。延迟从最后一次成功投递尝试开始，到 MoonBit 处理函数调用计时函数为止。p50 表示一半消息在这段时间内到达，p99 表示 99%。先前重试耗时不计入这两个分位数。

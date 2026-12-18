@@ -1,6 +1,6 @@
 """Real native integration checks, against a running loopback application."""
 import base64,json,os,pathlib,time,urllib.request
-ROOT=pathlib.Path(__file__).resolve().parents[2]
+ROOT=pathlib.Path(__file__).resolve().parents[3]
 ASSETS=ROOT/'.tools/image-demo'
 if not __debug__: raise SystemExit('Run verification without Python -O')
 PORT=int(os.environ.get('NN_PORT','4187'))

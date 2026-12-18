@@ -19,16 +19,16 @@ jobs:
         run: bash scripts/verify-package-linux.sh
       - name: C++ and Rust worker lifetimes
         run: |
-          bash scripts/verify-cpp-linux.sh
-          bash scripts/verify-rust-linux.sh
+          bash scripts/verify-example-linux.sh cpp
+          bash scripts/verify-example-linux.sh rust
       - name: Coalesce libcurl progress during a local file transfer
-        run: bash scripts/verify-curl-linux.sh
+        run: bash scripts/verify-example-linux.sh curl
       - name: GLib pool completion order and backpressure
-        run: bash scripts/verify-glib-linux.sh
+        run: bash scripts/verify-example-linux.sh glib
       - name: SDL foreign thread and owner pump
-        run: bash scripts/verify-sdl-linux.sh
+        run: bash scripts/verify-example-linux.sh sdl
       - name: Verify tasks
-        run: bash scripts/verify-tasks-linux.sh
+        run: bash scripts/verify-example-linux.sh tasks
       - name: ONNX Runtime RunAsync delivery and cancellation
         run: |
           python3 examples/onnxruntime/download.py

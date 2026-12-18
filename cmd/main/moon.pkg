@@ -1,6 +1,0 @@
-import {
-  "mooncallback/mooncallback" @notify,
-  "mooncallback/mooncallback/fixture",
-}
-
-pkgtype(kind: "executable")

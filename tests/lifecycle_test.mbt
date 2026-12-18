@@ -16,7 +16,7 @@ test "typed post distinguishes capacity, message size and shutdown" {
 
 ///|
 test "foreign workers copied payload and owner typed delivery" {
-  let q = @notify.Inbox::new(items=10000).unwrap()
+  let q = @notify.Inbox::new(items=20000).unwrap()
   let sum = Ref(0)
   let s = q
     .subscribe_typed(@notify.decode_u32_le, fn(n) {
@@ -24,8 +24,8 @@ test "foreign workers copied payload and owner typed delivery" {
       true
     })
     .unwrap()
-  let a = @fixture.start(q, s, 1000).unwrap()
-  let b = @fixture.start(q, s, 1000).unwrap()
+  let a = @fixture.start(q, s, 5000).unwrap()
+  let b = @fixture.start(q, s, 5000).unwrap()
   a.join()
   b.join()
   b.join()
@@ -33,11 +33,13 @@ test "foreign workers copied payload and owner typed delivery" {
   while q.stats().unwrap().pending > 0UL {
     ignore(q.drain(max_events=71))
   }
-  assert_eq(sum.val, 999000)
+  assert_eq(sum.val, 24995000)
   let stats = q.stats().unwrap()
-  assert_eq(stats.accepted, 2000UL)
-  assert_eq(stats.delivered, 2000UL)
-  assert_eq(stats.accepted, stats.delivered + stats.discarded + stats.pending)
+  assert_eq(stats.accepted, 10000UL)
+  assert_eq(stats.delivered, 10000UL)
+  assert_eq(stats.pending, 0UL)
+  assert_eq(stats.discarded, 0UL)
+  assert_eq(stats.rejected, 0UL)
   assert_true(q.dispose())
 }
 

@@ -15,7 +15,5 @@ moon build -j 1 --target native --target-dir _build/windows
 if ($LASTEXITCODE) { throw 'MoonBit build failed' }
 moon test -j 1 --target native --target-dir _build/windows
 if ($LASTEXITCODE) { throw 'MoonBit tests failed' }
-moon run cmd/main -j 1 --target native --target-dir _build/windows
-if ($LASTEXITCODE) { throw 'CLI failed' }
 moon -C examples/consumer run . -j 1 --target native --target-dir _build/windows
 if ($LASTEXITCODE) { throw 'Independent consumer failed' }

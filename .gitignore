@@ -5,3 +5,7 @@ target
 .mooncakes/
 .moonagent/
 .tools/
+
+/cmd/*/pkg.generated.mbti
+/examples/*/pkg.generated.mbti
+/tests/pkg.generated.mbti

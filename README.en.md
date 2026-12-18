@@ -2,35 +2,34 @@
 
 A bounded queue for MoonBit Native. C, C++ and Rust workers post bytes. The MoonBit thread that owns the inbox calls `drain()` to run handlers.
 
-[中文](README.md) · [Examples](https://github.com/BertRepo/MoonCallback/tree/main/examples) · [C API](mooncallback.h)
+[中文](README.md) · [Examples](https://github.com/BertRepo/MoonCallback/tree/main/examples) · [C API](mooncallback.h) · [Build and test](https://github.com/BertRepo/MoonCallback/blob/main/VERIFICATION.md)
 
-## Run the sample
+## Quick start
 
 Use MoonBit 1.0.0 RC1 with GCC on Linux x86-64 or MSVC on Windows x64.
 
 ```sh
 git clone https://github.com/BertRepo/MoonCallback.git
 cd MoonCallback
-moon test --target native
 moon -C examples/consumer run . --target native
 # independent consumer: 2048 native notifications
 ```
 
 The [C worker](https://github.com/BertRepo/MoonCallback/blob/main/examples/consumer/device.c) sends 2,048 little-endian integers. The [MoonBit consumer](https://github.com/BertRepo/MoonCallback/blob/main/examples/consumer/main.mbt) checks every value in order.
 
-## Bind a native library
+## Local dependency
 
 For a local build, put the module in `lib` beside `app`. Set `members = ["../lib", "."]` in `app/moon.work`. Import `"mooncallback/mooncallback@0.1.0"` in `app/moon.mod` and `"mooncallback/mooncallback" @notify` in `app/moon.pkg`. Add `options("native-stub": ["device.c"])` and copy `mooncallback.h` beside your adapter.
 
 1. Create an `Inbox` and register a handler with `subscribe`. Call `inbox.with_producer(sub, start)` on the same thread. Check both the optional return value and the adapter's startup status.
 2. `start` borrows a context, subscription ID and generation. Call `mooncallback_retain` before passing the context to a worker. Keep MoonBit objects on the owner thread.
 3. Call `mooncallback_post(ctx, id, generation, data, len)` from the worker. On success the queue owns a copy of the bytes. Encode any data behind pointers separately.
-4. On the owner thread, use `wait(ms)` to wait for data and `drain()` to dispatch it. A host loop can watch `mooncallback_poll_fd` on Linux or `mooncallback_wait_handle` on Windows. Hold a lease until you unregister the wait source. Never reset or consume its signal yourself.
+4. On the owner thread, use `wait_status(ms)` to distinguish readiness, timeout, closure and system errors and `drain()` to dispatch it. A host loop can watch `mooncallback_poll_fd` on Linux or `mooncallback_wait_handle` on Windows. Hold a lease until you unregister the wait source. Never reset or consume its signal yourself.
 5. `cancel` stops dispatch for one subscription. `cancel_and_discard` also frees its pending messages. Stop the native producer separately. Once callbacks have finished, release the worker's reference with `mooncallback_release`. Call `dispose()` outside dispatch on the owner thread.
 
 ## Backpressure
 
-The default limits are 256 messages, 8 MiB of pending payload and 1 MiB per message. `MOONCALLBACK_FULL` means the queue lacks space. `MOONCALLBACK_OVERSIZE` means the message cannot fit even in an empty queue. Posting takes a lock and may allocate memory.
+The default limits are 256 messages, 8 MiB of pending payload and 1 MiB per message. `MOONCALLBACK_FULL` means the queue lacks space. `MOONCALLBACK_OVERSIZE` means the message cannot fit even in an empty queue. Posting takes a lock and may allocate memory. Keep hard real-time callbacks and synchronous decisions on the native side.
 
 Use `mooncallback_post_latest` for progress. It replaces only a pending update for the same subscription and generation. Stop progress before sending completion. Use `mooncallback_post_final` to reclaim that pending update only if the completion would otherwise hit `MOONCALLBACK_FULL`. Keep the result separately in case it still cannot fit.
 

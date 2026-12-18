@@ -1,6 +1,6 @@
 param([switch]$NoBrowser)
 $ErrorActionPreference = 'Stop'
-$root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$root = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 $python = if ($env:NN_PYTHON) { $env:NN_PYTHON } else { (Get-Command python -ErrorAction Stop).Source }
 & $python -c 'import sys; sys.exit(sys.version_info < (3, 11))'
 if ($LASTEXITCODE -ne 0) { throw 'Set NN_PYTHON to a Python 3.11+ interpreter.' }
@@ -12,7 +12,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 $port = if ($env:NN_PORT) { [uint16]$env:NN_PORT } else { 4187 }
 if ($port -and (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)) { throw "Port $port is occupied. Choose another NN_PORT." }
-& $python (Join-Path $PSScriptRoot 'download.py')
+& $python (Join-Path $PSScriptRoot '../download.py')
 if ($LASTEXITCODE -ne 0) { throw 'Artifact download/checksum verification failed.' }
 $wslArgs = @()
 if ($env:NN_WSL_DISTRO) { $wslArgs += @('-d', $env:NN_WSL_DISTRO) }

@@ -1,33 +1,31 @@
-# 原生库示例
+# 接入示例
 
-## 并行任务和异步等待
+第一次使用时，从 [C 采样线程](consumer/device.c)和 [MoonBit 回调](consumer/main.mbt)开始。在仓库根目录运行以下命令，Linux 和 Windows 均可使用。
 
-在 Linux 上运行 `bash scripts/verify-tasks-linux.sh`。[四个工作线程](tasks/tasks.c) 并行计算，用信号量控制投递顺序。主线程在 `poll` 返回后立即[派发结果](tasks/main.mbt)。B 先返回 50，C 返回除零错误，D 取消后才投递，A 最后返回 25。四条消息入队，处理三条，丢弃一条。业务错误能正常解码。
+```sh
+moon -C examples/consumer run . --target native
+```
 
-[异步等待示例](async/README.md) 用 `moonbitlang/async` 验证等待期间其他协程仍能运行，以及取消和关闭如何结束等待。每次等待使用一个临时线程。
+## 按场景选择示例
 
-## 文件传输进度
+Linux 下运行 `bash scripts/verify-example-linux.sh curl` 即可试用文件传输示例。将 `curl` 换成表中其他参数可运行对应示例。所需开发包见[构建和测试](../VERIFICATION.md)。
 
-[libcurl 进度回调](https://curl.se/libcurl/c/CURLOPT_XFERINFOFUNCTION.html)返回 1 会中止传输。队列满时 `MOONCALLBACK_FULL` 恰好也是 1。[适配器](curl/curl_adapter.c) 将投递状态保存在工作线程的记录中，回调返回 0，让传输继续。
+| 参数 | 示例 | 重点 |
+| --- | --- | --- |
+| `tasks` | [并行任务](tasks/main.mbt) | 用 `poll` 等待，按完成顺序处理结果，跳过已取消的任务 |
+| `async` | [异步等待](async/README.md) | 配合 `moonbitlang/async` 取消等待，目前每次等待使用一个临时线程 |
+| `curl` | [libcurl 文件传输](curl/curl_adapter.c) | 合并进度，队列满时从工作线程取回传输结果。使用本地文件，无需联网 |
+| `glib` | [GLib 线程池](glib/glib_adapter.c) | 多个 SHA-256 任务乱序完成时，按任务编号匹配结果 |
+| `sdl` | [SDL2 事件监听](sdl/sdl_adapter.c) | 复制事件代码，切换订阅后丢弃旧事件。无需显示器 |
+| `cpp` | [C++ 工作线程](cpp/worker.cpp) | 用 `unique_ptr` 管理原生引用，在 C++ 端捕获异常 |
+| `rust` | [Rust 工作线程](rust/worker.rs) | 将引用移交给线程，在 `Drop` 中释放 |
 
-在 Linux 上执行 `bash scripts/verify-curl-linux.sh`。工作线程通过 `file://` 读取 1 MiB 临时文件，主线程等它退出才取消息。四字节进度使用 `mooncallback_post_latest`，一字节完成状态使用 `mooncallback_post`。两个槽时应依次收到 1048576 和成功标记。一个槽时只收到最终进度，完成投递失败，仍可从线程返回记录确认传输成功。第三次仍用一个槽，改用 `mooncallback_post_final`，应只收到成功标记。此例不需要网络。
+Windows 的 C++ 和 Rust 示例请按[接入指南](../docs/BINDINGS.md#跑通最小示例)运行。
 
-## 图片批次切换
+[ONNX Runtime 图片识别](onnxruntime/README.md)需要单独下载模型和运行库。可直接运行原生推理示例，也可在网页上切换图片批次，观察取消订阅后如何处理迟到结果。
 
-[ONNX Runtime RunAsync](https://github.com/microsoft/onnxruntime/blob/v1.20.1/include/onnxruntime/core/session/onnxruntime_c_api.h#L4397-L4420) 在内部线程池执行回调。用户切换批次后，上一张图可能仍在推理。适配器从 1000 个分数中选出前五项，投递后清空源缓冲区。SDK 输出由调用方按约定释放。
+## 接入时容易忽略的细节
 
-[验证脚本](onnxruntime/proof.sh) 用零张量执行两次真实 CPU 推理。一次完整交付，另一次预置停止标志，首次派发前取消。两次均检查推理成功、线程不同、源已清空及队列已空。取消路径不执行处理函数。此测试不评价图片识别准确率。
-
-## 线程池批量校验
-
-[GLib GThreadPool](https://docs.gtk.org/glib/type_func.ThreadPool.new.html) 计算空串、`abc` 和 `hello` 的 SHA-256。按到达顺序填写结果会把摘要写到别的任务上。[适配器](glib/glib_adapter.c) 让任务 1 先于 0 投递，发送 64 字节十六进制摘要和一字节任务号，返回后释放原字符串。所属线程按编号比对三个已知值。容量降至一条时应成功一条并明确拒绝两条。
-
-[提交任务失败时仍可能入队](https://docs.gtk.org/glib/method.ThreadPool.push.html)，因此失败分支也要解除等待并等线程池退出。
-
-## SDL 事件监听
-
-只需在主线程取得事件时，直接使用 `SDL_PollEvent` 即可。[SDL_AddEventWatch](https://wiki.libsdl.org/SDL2/SDL_AddEventWatch) 的监听函数可能在推送线程运行。把整个事件结构浅拷贝到另一条线程可能保留失效的借用指针。
-
-[示例](sdl/main.mbt) 使用真实 SDL2 事件系统和程序生成的用户事件，只发送 `code`，投递后立即覆盖源值。先让一条事件入队，取消后复用编号，验证旧消息被丢弃。再用 1000 个槽接收 1001 条，确认最后一条被拒绝，前 1000 条逐项有序，总和 499500。示例先等生产线程退出，再处理 SDL 事件和收件箱，不依赖显示器或输入设备。
-
-运行方法及环境见[验证说明](../VERIFICATION.md)。项目使用 AI 辅助调研、编码、测试和文档整理。
+- [libcurl 进度回调](https://curl.se/libcurl/c/CURLOPT_XFERINFOFUNCTION.html)返回 1 会中止传输。`MOONCALLBACK_FULL` 的数值也是 1，因此要单独记录投递状态。
+- [GLib 提交任务](https://docs.gtk.org/glib/method.ThreadPool.push.html)即使返回失败，任务也可能已经入队。释放上下文前仍需等待线程池退出。
+- [SDL 事件监听函数](https://wiki.libsdl.org/SDL2/SDL_AddEventWatch)可能在推送事件的线程上执行。事件中的指针可能在回调结束后失效，应复制需要的数据。
