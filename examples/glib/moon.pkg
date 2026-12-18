@@ -1,0 +1,11 @@
+import {
+  "mooncallback/mooncallback" @notify,
+  "moonbitlang/core/debug",
+}
+
+pkgtype(kind: "executable")
+
+options(
+  "native-stub": [ "glib_adapter.c" ],
+  link: { "native": { "cc-link-flags": "-lglib-2.0" } },
+)
