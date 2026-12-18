@@ -27,5 +27,30 @@ jobs:
         run: bash scripts/verify-glib-linux.sh
       - name: SDL foreign thread and owner pump
         run: bash scripts/verify-sdl-linux.sh
+      - name: Verify tasks
+        run: bash scripts/verify-tasks-linux.sh
+      - name: ONNX Runtime RunAsync delivery and cancellation
+        run: |
+          python3 examples/onnxruntime/download.py
+          bash examples/onnxruntime/proof.sh
       - name: Native producer lifecycle with ThreadSanitizer
         run: bash scripts/verify-tsan-linux.sh
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      MOON_CC: cl.exe
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install checksum-pinned isolated MoonBit RC1
+        run: ./scripts/install-ci-toolchain-windows.ps1
+      - name: MoonBit and independent consumer
+        run: ./scripts/verify-windows.ps1
+      - name: Native stress with MSVC
+        run: ./scripts/verify-native-windows.ps1
+      - name: C++ and Rust worker lifetimes
+        run: ./scripts/verify-bindings-windows.ps1
