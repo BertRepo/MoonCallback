@@ -5,6 +5,8 @@
 !/moon.mod
 !/moon.pkg
 !/ffi.mbt
+!/task.mbt
+!/task_test.mbt
 !/mooncallback.mbt
 !/mooncallback_test.mbt
 !/mooncallback.c

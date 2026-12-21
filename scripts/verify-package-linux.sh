@@ -17,7 +17,7 @@ import sys
 stage = Path(sys.argv[1])
 archive, = (stage / 'out/publish').glob('*.zip')
 expected = set('''LICENSE README.md README.en.md moon.mod moon.pkg
-ffi.mbt mooncallback.mbt mooncallback_test.mbt mooncallback.c mooncallback.h
+ffi.mbt task.mbt task_test.mbt mooncallback.mbt mooncallback_test.mbt mooncallback.c mooncallback.h
 pkg.generated.mbti'''.split())
 with ZipFile(archive) as z:
     actual = set(z.namelist())
@@ -27,6 +27,8 @@ with ZipFile(archive) as z:
     print(f'{archive.name}: {len(actual)} files')
 PY
 moon -C "$stage/lib" build --target native
+moon -C "$stage/lib" info --target native
+diff -u pkg.generated.mbti "$stage/lib/pkg.generated.mbti"
 moon -C "$stage/lib" test --target native
 mkdir "$stage/app"
 cp examples/consumer/{main.mbt,moon.mod,moon.pkg,device.c} "$stage/app/"
