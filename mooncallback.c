@@ -359,6 +359,29 @@ mooncallback_result mooncallback_post(mooncallback_context *q, uint32_t id, uint
   return post(q, id, generation, data, len, FIFO);
 }
 
+mooncallback_result mooncallback_post_batch(mooncallback_context *q,
+    const mooncallback_message *messages, size_t count, size_t *accepted) {
+  mooncallback_result result = MOONCALLBACK_ACCEPTED;
+  size_t i;
+  if (!accepted)
+    return MOONCALLBACK_INVALID;
+  *accepted = 0;
+  if (count && !messages)
+    return MOONCALLBACK_INVALID;
+  lock(&q->mu);
+  for (i = 0; i < count; i++) {
+    const mooncallback_message *m = &messages[i];
+    result = enqueue(q, m->id, m->generation, m->data, m->len, FIFO);
+    if (result != MOONCALLBACK_ACCEPTED) {
+      q->rejected++;
+      break;
+    }
+  }
+  unlock(&q->mu);
+  *accepted = i;
+  return result;
+}
+
 mooncallback_result mooncallback_post_latest(mooncallback_context *q, uint32_t id, uint32_t generation,
                          const void *data, size_t len) {
   return post(q, id, generation, data, len, LATEST);
@@ -441,17 +464,26 @@ int mooncallback_wait_status(mooncallback_context *q, int ms) {
   unlock(&q->mu);
   return result;
 }
-mooncallback_event *mooncallback_pop(mooncallback_context *q) {
-  mooncallback_event *e;
+size_t mooncallback_pop_batch(mooncallback_context *q, mooncallback_event **events,
+                              size_t capacity) {
+  size_t n = 0;
+  if (!events || !capacity)
+    return 0;
   lock(&q->mu);
-  e = q->head;
-  if (e) {
+  while (n < capacity && q->head) {
+    mooncallback_event *e = q->head;
     unlink_event(q, e);
-    if (!q->head && !q->closed)
-      set_ready(q, 0);
+    events[n++] = e;
   }
+  if (n && !q->head && !q->closed)
+    set_ready(q, 0);
   unlock(&q->mu);
-  return e;
+  return n;
+}
+mooncallback_event *mooncallback_pop(mooncallback_context *q) {
+  mooncallback_event *event = NULL;
+  mooncallback_pop_batch(q, &event, 1);
+  return event;
 }
 uint32_t mooncallback_event_id(mooncallback_event *e) { return e->id; }
 uint32_t mooncallback_event_generation(mooncallback_event *e) { return e->generation; }

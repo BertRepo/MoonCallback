@@ -31,6 +31,16 @@ void mooncallback_retain(mooncallback_context *ctx);
 void mooncallback_release(mooncallback_context *ctx);
 mooncallback_result mooncallback_post(mooncallback_context *ctx, uint32_t id, uint32_t generation,
                   const void *data, size_t len);
+typedef struct mooncallback_message {
+  uint32_t id, generation;
+  const void *data;
+  size_t len;
+} mooncallback_message;
+/* FIFO. The accepted prefix is copied under one lock. On error only the
+ * first rejected item counts as rejected. Retry from messages + *accepted.
+ * accepted is required, messages may be NULL only for an empty batch. */
+mooncallback_result mooncallback_post_batch(mooncallback_context *ctx,
+    const mooncallback_message *messages, size_t count, size_t *accepted);
 /* For replaceable state only. Move the new sample to the tail, superseding
  * only a pending mooncallback_post_latest with the same id AND generation. On failure
  * keep the old sample. Lookup uses a bounded bucket array under the lock. */
@@ -63,6 +73,9 @@ int mooncallback_poll_fd(mooncallback_context *ctx); /* poll(POLLIN), -1 on erro
 #endif
 /* Single owner only; returned event belongs to caller until mooncallback_event_free. */
 mooncallback_event *mooncallback_pop(mooncallback_context *ctx);
+/* Returns the number removed. Free each returned event individually. */
+size_t mooncallback_pop_batch(mooncallback_context *ctx, mooncallback_event **events,
+                              size_t capacity);
 uint32_t mooncallback_event_id(mooncallback_event *event);
 uint32_t mooncallback_event_generation(mooncallback_event *event);
 size_t mooncallback_event_length(mooncallback_event *event);

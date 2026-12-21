@@ -425,9 +425,39 @@ static void test_latest_stress(void) {
 int nn_close(int socket);
 int nn_close(int socket) { return socket; }
 
+static void test_batch(void) {
+  mooncallback_context *q = mooncallback_create(2, 8, 4);
+  mooncallback_message batch[] = {{1, 2, "a", 1}, {2, 3, NULL, 0}, {3, 4, "xyz", 3}};
+  mooncallback_event *events[3];
+  size_t n = 99;
+  assert(q && mooncallback_post_batch(q, NULL, 0, &n) == MOONCALLBACK_ACCEPTED && n == 0);
+  assert(mooncallback_post_batch(q, batch, 3, &n) == MOONCALLBACK_FULL && n == 2);
+  assert(mooncallback_counter(q, 1) == 1 && mooncallback_wait(q, 0) == 1);
+  assert(mooncallback_pop_batch(q, events, 1) == 1);
+  assert(mooncallback_event_id(events[0]) == 1 && mooncallback_wait(q, 0) == 1);
+  mooncallback_event_free(events[0]);
+  assert(mooncallback_post_batch(q, batch + n, 1, &n) == MOONCALLBACK_ACCEPTED && n == 1);
+  assert(mooncallback_pop_batch(q, events, 3) == 2);
+  assert(mooncallback_event_length(events[0]) == 0 && mooncallback_event_id(events[0]) == 2);
+  assert(mooncallback_event_id(events[1]) == 3 && mooncallback_event_generation(events[1]) == 4);
+  assert(memcmp(mooncallback_event_data(events[1]), "xyz", 3) == 0);
+  mooncallback_event_free(events[0]);
+  mooncallback_event_free(events[1]);
+  assert(mooncallback_wait(q, 0) == 0);
+  batch[1].len = 1;
+  assert(mooncallback_post_batch(q, batch, 3, &n) == MOONCALLBACK_INVALID && n == 1);
+  mooncallback_close(q);
+  assert(mooncallback_post_batch(q, batch, 3, &n) == MOONCALLBACK_CLOSED && n == 0);
+  assert(mooncallback_pop_batch(q, events, 3) == 1);
+  mooncallback_event_free(events[0]);
+  assert(mooncallback_wait(q, 0) == -1);
+  mooncallback_release(q);
+}
+
 int main(void) {
   int i, round;
   assert(nn_close(42) == 42);
+  test_batch();
   test_latest();
   test_latest_stress();
 #ifdef __linux__
