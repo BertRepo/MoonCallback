@@ -1,0 +1,10 @@
+import {
+  "mooncallback/mooncallback" @notify,
+}
+
+pkgtype(kind: "executable")
+
+options(
+  "native-stub": [ "samples.c" ],
+  link: { "native": { "cc-link-flags": "-lsqlite3 -pthread" } },
+)
