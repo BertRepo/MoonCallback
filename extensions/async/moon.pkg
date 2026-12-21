@@ -1,0 +1,13 @@
+import {
+  "mooncallback/mooncallback" @notify,
+  "moonbitlang/async" @runtime,
+  "moonbitlang/async/pipe",
+  "moonbitlang/async/semaphore",
+  "moonbitlang/async/types",
+}
+
+supported_targets = "-all+native"
+
+options(
+  "native-stub": [ "watch.c" ],
+)

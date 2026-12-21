@@ -1,14 +1,9 @@
 import {
   "mooncallback/mooncallback" @notify,
+  "mooncallback/async" @bridge,
   "moonbitlang/async",
-  "moonbitlang/async/raw_fd",
 }
 
 supported_targets = "-all+native"
 
 pkgtype(kind: "executable")
-
-options(
-  "native-stub": [ "async_adapter.c" ],
-  link: { "native": { "cc-link-flags": "-pthread" } },
-)

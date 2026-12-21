@@ -41,6 +41,12 @@ jobs:
         run: |
           python3 examples/onnxruntime/download.py
           bash examples/onnxruntime/proof.sh
+      - name: Async waits and cancellation
+        run: |
+          export MOON_HOME="$MOONCALLBACK_MOON_HOME"
+          export PATH="$MOON_HOME/bin:$PATH"
+          moon -C examples/async update
+          bash scripts/verify-example-linux.sh async
       - name: Native producer lifecycle with ThreadSanitizer
         run: bash scripts/verify-tsan-linux.sh
   windows:

@@ -107,6 +107,7 @@ pub fn[T, E] Task::cancel(Self[T, E]) -> Bool
 pub fn[T, E] Task::fail(Self[T, E], E) -> Bool
 pub fn[T, E] Task::new(min_interval_ms? : UInt64) -> Self[T, E]
 pub fn[T, E] Task::on_complete(Self[T, E], (TaskState[T, E]) -> Unit) -> Bool
+pub fn[T, E] Task::remove_waiter(Self[T, E], (TaskState[T, E]) -> Unit) -> Bool
 pub fn[T, E] Task::result(Self[T, E]) -> TaskState[T, E]
 pub fn[T, E] Task::succeed(Self[T, E], T) -> Bool
 pub fn[T, E] Task::timeout(Self[T, E]) -> Bool

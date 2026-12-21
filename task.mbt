@@ -53,6 +53,19 @@ pub fn[T, E] Task::on_complete(
 }
 
 ///|
+/// Remove only the pending registration made with this callback.
+pub fn[T, E] Task::remove_waiter(
+  self : Task[T, E],
+  callback : (TaskState[T, E]) -> Unit,
+) -> Bool {
+  guard self.waiter is Some(current) && physical_equal(current, callback) else {
+    return false
+  }
+  self.waiter = None
+  true
+}
+
+///|
 fn[T, E] Task::finish(self : Task[T, E], state : TaskState[T, E]) -> Bool {
   guard self.state is Pending else { return false }
   self.state = state
