@@ -25,7 +25,7 @@ For a local build, put the module in `lib` beside `app`. Set `members = ["../lib
 2. `start` borrows a context, subscription ID and generation. Call `mooncallback_retain` before passing the context to a worker. Keep MoonBit objects on the owner thread.
 3. Call `mooncallback_post(ctx, id, generation, data, len)` from the worker. On success the queue owns a copy of the bytes. Encode any data behind pointers separately.
 4. On the owner thread, use `wait_status(ms)` to distinguish readiness, timeout, closure and system errors and `drain()` to dispatch it. A host loop can watch `mooncallback_poll_fd` on Linux or `mooncallback_wait_handle` on Windows. Hold a lease until you unregister the wait source. Never reset or consume its signal yourself.
-5. `cancel` stops dispatch for one subscription. `cancel_and_discard` also frees its pending messages. Stop the native producer separately. Once callbacks have finished, release the worker's reference with `mooncallback_release`. Call `dispose()` outside dispatch on the owner thread.
+5. `cancel` stops dispatch for one subscription. `cancel_and_discard` also frees pending messages and rejects late posts for that generation with `MOONCALLBACK_CANCELLED`. Stop the native producer separately. Once callbacks have finished, release the worker's reference with `mooncallback_release`. Call `dispose()` outside dispatch on the owner thread.
 
 ## Backpressure
 
@@ -34,6 +34,10 @@ The default limits are 256 messages, 8 MiB of pending payload and 1 MiB per mess
 Use `mooncallback_post_latest` for progress. It replaces only a pending update for the same subscription and generation. Stop progress before sending completion. Use `mooncallback_post_final` to reclaim that pending update only if the completion would otherwise hit `MOONCALLBACK_FULL`. Keep the result separately in case it still cannot fit.
 
 Native `mooncallback_close` prevents new subscriptions and producer leases. Drain accepted data before calling `Inbox::close`, which discards pending messages.
+
+`subscribe_limited(4, handler)` caps the backlog for one subscription at four messages. All subscriptions still share the byte budget. For batch transfers, `mooncallback_post_batch` reports the accepted prefix. On `MOONCALLBACK_FULL`, resume at the first unsent item after space becomes available.
+
+The [async extension](https://github.com/BertRepo/MoonCallback/tree/main/extensions/async) waits for inbox readiness or a `Task` result. The [C and Rust bindings](https://github.com/BertRepo/MoonCallback/tree/main/bindings) also work without a MoonBit runtime.
 
 ## Design references
 

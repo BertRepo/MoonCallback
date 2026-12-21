@@ -50,7 +50,7 @@ C 端在发布上下文给工作线程前调用 `mooncallback_retain`，把三�
 
 两个槽可以同时放下一个进度和一条完成通知。只有一个槽时，普通投递可能收到 `MOONCALLBACK_FULL`。若完成结果优先，用 `mooncallback_post_final` 或 `try_post_final`。仅当容量不足时，它才尝试用结果替换同一编号、同一代次的待处理进度。替换后仍放不下则保留原消息，返回 `MOONCALLBACK_FULL`。该接口不会阻止后续进度。C 端应另外保存传输结果，线程退出后仍能查询。libcurl 的进度回调返回 1 会中止传输，不能直接返回队列状态码。源码中运行 `bash scripts/verify-example-linux.sh curl` 可离线重现三种情况。
 
-切换任务时，`cancel` 只撤销订阅。若希望新任务马上使用旧消息占据的容量，调用 `cancel_and_discard`，它会持锁扫描一次并清除该代次的积压。两者都不能阻止 SDK 继续投递。后到消息仍要等 `drain` 清理。
+切换任务时，`cancel` 只撤销订阅。若希望新任务马上使用旧消息占据的容量，调用 `cancel_and_discard`，它会持锁扫描一次并清除该代次的积压。清理后，该编号下这个代次及更早的投递会直接返回 `MOONCALLBACK_CANCELLED`。两种取消方式都需要另行停止 SDK。
 
 ## 队列满了怎么办
 
@@ -62,9 +62,24 @@ C 端在发布上下文给工作线程前调用 `mooncallback_retain`，把三�
 | `MOONCALLBACK_FULL` | 保留原有队列，拒绝本条。可合并进度，或在仍持有数据时稍后重试。 |
 | `MOONCALLBACK_OVERSIZE` | 空队列也装不下。缩小载荷或调整容量。 |
 | `MOONCALLBACK_CLOSED` | 停止投递，按 SDK 约定回收资源。 |
-| `MOONCALLBACK_INVALID` / `MOONCALLBACK_NOMEM` | 检查非空载荷的指针，或向调用者报告分配失败。 |
+| `MOONCALLBACK_CANCELLED` | 停止向旧订阅投递。重连时使用新订阅的编号和代次。 |
+| `MOONCALLBACK_INVALID` / `MOONCALLBACK_NOMEM` | 检查载荷指针和订阅参数，或向调用者报告分配失败。 |
 
-完成消息投递失败时，另存结果码供所属线程检查，避免永远等待。MoonBit 的 `try_post` 只供所属线程使用。跨队列订阅返回 `InvalidPayload`，不会进入 C 层的 `rejected` 统计。同队列已取消的订阅仍可能收到晚到投递，派发时按代次丢弃。每次快照满足 `accepted = pending + delivered + discarded`。
+完成消息投递失败时，另存结果码供所属线程检查，避免永远等待。MoonBit 的 `try_post` 只供所属线程使用。跨队列订阅返回 `InvalidPayload`，不会进入 C 层的 `rejected` 统计。普通 `cancel` 后，迟到消息仍可能入队，派发时按代次丢弃。每次快照满足 `accepted = pending + delivered + discarded`。
+
+## 共用队列与批量传输
+
+`subscribe_limited(max_pending, handler)` 限制一个订阅的积压条数，参数必须为正。达到配额时，普通投递返回 `Full`，进度和完成通知仍可替换自己的待处理进度。配额不会预留字节，也不改变 FIFO 顺序。[SDL2 与 GLib](../examples/mixed/main.mbt) 用 5 个槽存放每条 4 字节的事件，把 SDL2 限制在 4 个槽，留一个给 GLib。
+
+`mooncallback_post_batch(ctx, messages, count, &accepted)` 在一次加锁期间按顺序复制消息，遇到第一条失败就停止。只有这一条计入拒绝次数。若 32 条记录只接收了 8 条，返回 `FULL` 后保留剩余数据，等有空间时从 `messages + 8` 继续。参见 [SQLite 读取循环](../examples/sqlite/samples.c)。原生消费者可以用 `mooncallback_pop_batch` 取回多个事件，逐一调用 `mooncallback_event_free`。MoonBit 仍用 `drain()`，以便回调期间的取消和关闭立即影响剩余消息。
+
+如果 SDK 允许指定输出地址，用 `mooncallback_event_alloc(len, &data)` 分配事件，填满 `len` 字节，再调用 `mooncallback_post_owned(ctx, id, generation, event)`。只有 `ACCEPTED` 会移交所有权。成功后不能再访问事件或 `data`，失败后由调用者决定重试或释放。这个 FIFO 接口省去原生入队时的复制，派发成 MoonBit `Bytes` 仍需复制。不能传入 SDK 自己分配的指针。
+
+## 任务状态
+
+`Task[T, E]` 由队列所属线程管理。`succeed`、`fail`、`cancel`、`timeout` 中首次调用生效，`result()` 保留终态。原生端必须另存未能投递的结果，所属线程查询后再调用 `succeed` 或 `fail`。[任务测试](../task_test.mbt)覆盖了其他订阅占满队列的情况。
+
+用 `Task::new(min_interval_ms=50UL)` 建立任务，在处理函数中调用 `accept_progress(sequence~, now_ms~)`。传入业务序号和单调时钟的毫秒数。限频跳过的更新也会推进序号，任务结束后所有进度都被忽略。多个线程可能乱序上报时，使用普通 FIFO 投递。`post_latest` 只保留最后入队的值，处理函数无法恢复被覆盖的进度。
 
 ## 接入已有事件循环
 

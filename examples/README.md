@@ -13,7 +13,9 @@ Linux 下运行 `bash scripts/verify-example-linux.sh curl` 即可试用文件�
 | 参数 | 示例 | 重点 |
 | --- | --- | --- |
 | `tasks` | [并行任务](tasks/main.mbt) | 用 `poll` 等待，按完成顺序处理结果，跳过已取消的任务 |
-| `async` | [异步等待](async/README.md) | 配合 `moonbitlang/async` 取消等待，目前每次等待使用一个临时线程 |
+| `async` | [异步等待](async/README.md) | Linux 共享 `epoll` 线程，Windows 使用线程池，取消等待会注销监听 |
+| `mixed` | [SDL2 与 GLib](mixed/main.mbt) | 两个来源共享队列，限制突发事件积压，重连时拒收旧消息 |
+| `sqlite` | [SQLite 采样记录](sqlite/main.mbt) | 分批查询 257 条记录，向 8 个槽投递，每轮最多派发 3 条 |
 | `curl` | [libcurl 文件传输](curl/curl_adapter.c) | 合并进度，队列满时从工作线程取回传输结果。使用本地文件，无需联网 |
 | `glib` | [GLib 线程池](glib/glib_adapter.c) | 多个 SHA-256 任务乱序完成时，按任务编号匹配结果 |
 | `sdl` | [SDL2 事件监听](sdl/sdl_adapter.c) | 复制事件代码，切换订阅后丢弃旧事件。无需显示器 |

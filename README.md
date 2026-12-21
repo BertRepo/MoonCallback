@@ -42,7 +42,15 @@ while inbox.wait(0) == 1 {
 
 - `mooncallback_post` 在返回成功前复制数据。队列默认最多存 256 条消息、8 MiB 数据，单条上限 1 MiB。队列满时返回 `MOONCALLBACK_FULL`。
 - `mooncallback_post_latest` 替换同一订阅尚未处理的进度。`mooncallback_post_final` 发送完成通知，容量不足时可替换该订阅的进度。仍需检查返回值。
-- `cancel` 停止派发，`cancel_and_discard` 还会清理该订阅的积压。停止后台任务仍需调用原生库自己的接口。
+- `cancel` 停止派发，`cancel_and_discard` 同时清空积压，之后该代次的投递返回 `MOONCALLBACK_CANCELLED`。停止后台任务仍需调用原生库自己的接口。
+
+多个来源共用一个队列时，可用 `inbox.subscribe_limited(4, handler)` 限制某个来源最多积压 4 条消息。总字节上限仍由所有来源共享。运行 `bash scripts/verify-example-linux.sh mixed`，可以看到 SDL2 连续推送事件时，GLib 的空闲回调通知如何进入同一个队列。
+
+## 其他用法
+
+- [异步等待](https://github.com/BertRepo/MoonCallback/tree/main/extensions/async)支持等待队列就绪或单个 `Task` 的结果。核心模块无需安装 `moonbitlang/async`。
+- [SQLite 示例](https://github.com/BertRepo/MoonCallback/tree/main/examples/sqlite)演示批量入队只成功一部分时，如何接着发送剩余记录。
+- [CMake 和 Cargo 接入](https://github.com/BertRepo/MoonCallback/tree/main/bindings)适用于独立使用原生队列的 C 和 Rust 应用。
 
 需要同步返回决定或有硬实时要求的回调不适合通过此队列处理。
 

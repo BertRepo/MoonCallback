@@ -22,7 +22,9 @@ bash scripts/verify-package-linux.sh
 - `verify-tsan-linux.sh` 单独用 ThreadSanitizer 检查 C 队列和工作线程。
 - `verify-package-linux.sh` 检查发布包内容，解压后运行测试，再通过本地工作区编译独立应用。此步骤不访问 Mooncakes 上的发布版本。
 
-按需运行[原生库示例](examples/README.md)。C++ 和 Rust 示例分别需要 G++ 和 Rust 1.75 以上版本。SDL2、GLib、libcurl 示例需要 pkg-config 和对应的开发包 `libsdl2-dev`、`libglib2.0-dev`、`libcurl4-openssl-dev`。
+`bash scripts/verify-abi-linux.sh` 需要 G++ 和 `libnanomsg-dev`，检查两种头文件包含顺序和旧版适配器。`bash bindings/verify.sh` 用 CMake 安装原生库，再编译独立 C 和 Rust 应用，需要 CMake 和 Cargo。
+
+SQLite 示例需要 `libsqlite3-dev`。按需运行[原生库示例](examples/README.md)。C++ 和 Rust 示例分别需要 G++ 和 Rust 1.75 以上版本。SDL2、GLib、libcurl 示例需要 pkg-config 和对应的开发包 `libsdl2-dev`、`libglib2.0-dev`、`libcurl4-openssl-dev`。
 
 ## Windows x64
 
@@ -44,3 +46,15 @@ _build/latest-bench
 ```
 
 第一个程序测量[从原生线程投递到 MoonBit 回调的延迟](docs/BINDINGS.md#测量回调延迟)。第二个程序在单线程中随机更新多个订阅的进度，报告每次更新的平均耗时，不包含消息派发和跨线程唤醒。
+
+在 Linux 下对比逐条和批量 FIFO 收发，使用 GCC 和 GNU ld。
+
+```sh
+mkdir -p _build
+for n in 1 8; do
+  gcc -std=c11 -O2 -pthread -DBATCH=$n tests/native_bench.c mooncallback.c -Wl,--wrap=malloc -o _build/native-bench
+  _build/native-bench
+done
+```
+
+每组使用 1、2、4 或 8 个生产者和一个消费者，载荷从 16 B 到 1 MiB。延迟从成功投递的那次尝试算到出队，不计此前重试。吞吐包含重试和顺序检查。峰值 RSS 包含各生产者预备的整批缓冲区。测大消息时，建议同时比较单条模式的尾延迟和内存占用。
