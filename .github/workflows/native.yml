@@ -10,13 +10,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install native SDK dependencies
-        run: sudo apt-get update && sudo apt-get install -y gcc g++ rustc libsdl2-dev libglib2.0-dev libcurl4-openssl-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y gcc g++ cmake libnanomsg-dev libsqlite3-dev libsdl2-dev libglib2.0-dev libcurl4-openssl-dev pkg-config
       - name: Install checksum-pinned isolated MoonBit RC1
         run: bash scripts/install-ci-toolchain.sh
       - name: MoonBit, independent consumer, native stress and ASan/UBSan
         run: bash scripts/verify-linux.sh
       - name: Unpack the module and build an external C adapter
         run: bash scripts/verify-package-linux.sh
+      - name: Check nanomsg coexistence and legacy adapters
+        run: bash scripts/verify-abi-linux.sh
+      - name: Install the native library and run C and Rust consumers
+        run: bash bindings/verify.sh
+      - name: Shared SDL2 and GLib inbox
+        run: bash examples/mixed/run.sh
+      - name: Read SQLite samples in batches
+        run: bash examples/sqlite/run.sh
       - name: C++ and Rust worker lifetimes
         run: |
           bash scripts/verify-example-linux.sh cpp
