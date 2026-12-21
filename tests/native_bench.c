@@ -103,6 +103,9 @@ static void run(unsigned n, size_t size, unsigned total) {
   uint64_t *latency = malloc(total * sizeof *latency);
   queue = mooncallback_create(max_items, max_bytes, size);
   CHECK(queue && latency && size >= sizeof(sample) && total % n == 0);
+#ifdef RECYCLE
+  mooncallback_set_cache_limit(queue, max_bytes);
+#endif
   CHECK(pthread_barrier_init(&ready, NULL, n + 1) == 0);
   for (unsigned i = 0; i < n; i++) {
     producer *p = &workers[i];
@@ -143,7 +146,11 @@ static void run(unsigned n, size_t size, unsigned total) {
       if (size > sizeof s) CHECK(data[size - 1] == s.id + 1);
       next[s.id]++;
       latency[i++] = end - s.sent;
+#ifdef RECYCLE
+      mooncallback_recycle(queue, e);
+#else
       mooncallback_event_free(e);
+#endif
     }
   }
   double seconds = (ns(CLOCK_MONOTONIC) - start) / 1e9;

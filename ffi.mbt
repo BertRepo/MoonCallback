@@ -35,7 +35,21 @@ extern "C" fn event_length(p : Event) -> Int32 = "mooncallback_mb_length"
 
 ///|
 #borrow(dest)
-extern "C" fn event_copy(p : Event, dest : FixedArray[Byte]) -> Unit = "mooncallback_mb_copy"
+extern "C" fn event_slice(
+  p : Event,
+  offset : Int32,
+  len : Int32,
+  dest : FixedArray[Byte],
+) -> Unit = "mooncallback_mb_slice"
+
+///|
+extern "C" fn event_byte(p : Event, offset : Int32) -> Int32 = "mooncallback_mb_byte"
+
+///|
+extern "C" fn raw_cache(p : Context, bytes : Int32) -> Unit = "mooncallback_mb_cache"
+
+///|
+extern "C" fn recycle(p : Context, e : Event) -> Unit = "mooncallback_recycle"
 
 ///|
 extern "C" fn event_free(p : Event) -> Unit = "mooncallback_event_free"

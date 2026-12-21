@@ -89,7 +89,13 @@ uint32_t mooncallback_event_generation(mooncallback_event *event);
 size_t mooncallback_event_length(mooncallback_event *event);
 const unsigned char *mooncallback_event_data(mooncallback_event *event);
 void mooncallback_event_free(mooncallback_event *event);
-/* field: 0 accepted, 1 rejected, 2 pending items, 3 pending bytes, 4 coalesced */
+/* Opt in to a queue-local cache. Limit counts idle headers and payload capacity.
+ * recycle consumes an owned event and requires a live context reference.
+ * event_free remains valid even after the context has been destroyed. */
+void mooncallback_set_cache_limit(mooncallback_context *ctx, size_t bytes);
+void mooncallback_recycle(mooncallback_context *ctx, mooncallback_event *event);
+/* field: 0 accepted, 1 rejected, 2 pending items, 3 pending bytes, 4 coalesced,
+ * 5 cached bytes, 6 cache hits */
 uint64_t mooncallback_counter(mooncallback_context *ctx, int field);
 #ifdef __cplusplus
 }

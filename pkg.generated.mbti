@@ -41,13 +41,14 @@ pub fn Inbox::close(Self) -> Unit
 pub fn Inbox::dispose(Self) -> Bool
 pub fn Inbox::drain(Self, max_events? : Int32, max_bytes? : Int32) -> DrainResult
 pub fn Inbox::is_owner_thread(Self) -> Bool
-pub fn Inbox::new(items? : Int32, bytes? : Int32, max_message? : Int32) -> Self?
+pub fn Inbox::new(items? : Int32, bytes? : Int32, max_message? : Int32, cache_bytes? : Int32) -> Self?
 pub fn Inbox::post(Self, Subscription, Bytes) -> Int32
 pub fn Inbox::stats(Self) -> Stats?
 pub fn Inbox::subscribe(Self, (Bytes) -> DispatchResult) -> Subscription?
 pub fn Inbox::subscribe_limited(Self, Int32, (Bytes) -> DispatchResult) -> Subscription?
 pub fn Inbox::subscribe_once(Self, (Bytes) -> DispatchResult) -> Subscription?
 pub fn[T] Inbox::subscribe_typed(Self, (Bytes) -> T?, (T) -> Bool) -> Subscription?
+pub fn Inbox::subscribe_view(Self, (Payload) -> DispatchResult) -> Subscription?
 pub fn Inbox::try_post(Self, Subscription, Bytes) -> PostResult
 pub fn Inbox::try_post_final(Self, Subscription, Bytes) -> PostResult
 pub fn Inbox::try_post_latest(Self, Subscription, Bytes) -> PostResult
@@ -63,6 +64,13 @@ pub struct Lease {
 }
 pub fn Lease::context(Self) -> Context?
 pub fn Lease::release(Self) -> Bool
+
+pub struct Payload {
+  length : Int32
+  // private fields
+}
+pub fn Payload::copy(Self, Int32, Int32) -> Bytes?
+pub fn Payload::get(Self, Int32) -> Byte?
 
 #derive(Eq, @debug.Debug)
 pub enum PostResult {

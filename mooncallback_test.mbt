@@ -346,3 +346,32 @@ test "a busy producer cannot take its neighbour's slot" {
   assert_true(q.try_post_final(a, b"late") is Cancelled)
   assert_eq(q.stats().unwrap().pending, 0UL)
 }
+
+///|
+test "borrowed payload expires before its node can be reused" {
+  let q = @mooncallback.Inbox::new(cache_bytes=4096).unwrap()
+  let saved : Ref[@mooncallback.Payload?] = Ref(None)
+  let s = q
+    .subscribe_view(view => {
+      saved.val = Some(view)
+      if view.get(-1) is None &&
+        view.get(3) is None &&
+        view.get(1) is Some(b'b') &&
+        view.copy(1, 2) is Some(b"bc") &&
+        view.copy(1, 2147483647) is None {
+        @mooncallback.Delivered
+      } else {
+        @mooncallback.DecodeError
+      }
+    })
+    .unwrap()
+  assert_eq(q.post(s, b"abc"), 0)
+  ignore(q.drain())
+  let first = saved.val.unwrap()
+  assert_eq(q.post(s, b"abc"), 0)
+  ignore(q.drain())
+  assert_true(first.get(0) is None)
+  assert_eq(q.stats().unwrap().delivered, 2UL)
+  assert_true(q.dispose())
+  assert_true(saved.val.unwrap().copy(0, 0) is None)
+}

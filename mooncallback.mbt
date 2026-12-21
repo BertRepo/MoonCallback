@@ -51,16 +51,56 @@ pub struct Stats {
 }
 
 ///|
+priv enum Handler {
+  Copy((Bytes) -> DispatchResult)
+  View((Payload) -> DispatchResult)
+}
+
+///|
+/// The length remains available after dispatch. Reads expire on return.
+pub struct Payload {
+  length : Int32
+  priv source : Ref[Event?]
+}
+
+///|
+pub fn Payload::get(self : Payload, index : Int32) -> Byte? {
+  guard index >= 0 && index < self.length && self.source.val is Some(e) else {
+    return None
+  }
+  Some(event_byte(e, index).to_byte())
+}
+
+///|
+fn Event::slice(self : Event, offset : Int32, len : Int32) -> Bytes {
+  let buffer = FixedArray::make(len, b'\x00')
+  event_slice(self, offset, len, buffer)
+  Bytes::from_array(buffer[:])
+}
+
+///|
+pub fn Payload::copy(self : Payload, offset : Int32, len : Int32) -> Bytes? {
+  guard offset >= 0 &&
+    len >= 0 &&
+    offset <= self.length - len &&
+    self.source.val is Some(e) else {
+    return None
+  }
+  Some(e.slice(offset, len))
+}
+
+///|
 struct Slot {
   mut once : Bool
   generation : Int32
-  mut handler : ((Bytes) -> DispatchResult)?
+  mut handler : Handler?
 }
 
 ///|
 pub struct Inbox {
   priv identity : InboxIdentity
   priv context : Context
+  priv caching : Bool
   priv slots : Array[Slot]
   priv free_ids : Array[Int32]
   priv mut active_count : Int32
@@ -78,12 +118,20 @@ pub fn Inbox::new(
   items~ : Int32 = 256,
   bytes~ : Int32 = 8388608,
   max_message~ : Int32 = 1048576,
+  cache_bytes~ : Int32 = 0,
 ) -> Inbox? {
+  if cache_bytes < 0 {
+    return None
+  }
   let context = raw_create(items, bytes, max_message)
   if context_null(context) {
     return None
   }
+  if cache_bytes > 0 {
+    raw_cache(context, cache_bytes)
+  }
   Some({
+    caching: cache_bytes > 0,
     context,
     identity: { marker: Ref(false), },
     slots: [],
@@ -104,7 +152,7 @@ pub fn Inbox::subscribe(
   self : Inbox,
   handler : (Bytes) -> DispatchResult,
 ) -> Subscription? {
-  self.register(0, handler)
+  self.register(0, Copy(handler))
 }
 
 ///|
@@ -117,14 +165,22 @@ pub fn Inbox::subscribe_limited(
   if max_pending <= 0 {
     return None
   }
-  self.register(max_pending, handler)
+  self.register(max_pending, Copy(handler))
+}
+
+///|
+pub fn Inbox::subscribe_view(
+  self : Inbox,
+  handler : (Payload) -> DispatchResult,
+) -> Subscription? {
+  self.register(0, View(handler))
 }
 
 ///|
 fn Inbox::register(
   self : Inbox,
   limit : Int32,
-  handler : (Bytes) -> DispatchResult,
+  handler : Handler,
 ) -> Subscription? {
   if self.closed {
     return None
@@ -423,6 +479,15 @@ pub fn Inbox::dispose(self : Inbox) -> Bool {
 }
 
 ///|
+fn Inbox::release_event(self : Inbox, event : Event) -> Unit {
+  if self.caching {
+    recycle(self.context, event)
+  } else {
+    event_free(event)
+  }
+}
+
+///|
 pub fn Inbox::drain(
   self : Inbox,
   max_events~ : Int32 = 256,
@@ -460,20 +525,29 @@ pub fn Inbox::drain(
     }
     match handler {
       None => {
-        event_free(event)
+        self.release_event(event)
         self.discarded += 1UL
       }
       Some(run) => {
         if self.slots[id].once {
           self.retire(id)
         }
-        let buffer : FixedArray[Byte] = FixedArray::make(length, 0)
-        event_copy(event, buffer)
-        event_free(event)
-        let data = Bytes::from_array(buffer[:])
-        // Settle before invoking, so handler-visible accounting remains exact.
         self.delivered += 1UL
-        match run(data) {
+        let result = match run {
+          Copy(f) => {
+            let data = event.slice(0, length)
+            self.release_event(event)
+            f(data)
+          }
+          View(f) => {
+            let source = Ref(Some(event))
+            let result = f({ length, source, })
+            source.val = None
+            self.release_event(event)
+            result
+          }
+        }
+        match result {
           Delivered => ()
           DecodeError => {
             self.delivered -= 1UL

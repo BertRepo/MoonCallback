@@ -35,7 +35,7 @@ struct mooncallback_event {
   struct mooncallback_event *next, *prev, *bucket_next;
   uint32_t id, generation;
   int latest;
-  size_t len;
+  size_t len, capacity;
   /* Payload immediately follows the header in the same allocation. */
 };
 struct subscription {
@@ -63,6 +63,9 @@ struct mooncallback_context {
   mooncallback_event *head, *tail;
   mooncallback_event **progress, *fallback;
   size_t buckets;
+  mooncallback_event *cache[8];
+  size_t cached, cache_limit;
+  uint64_t hits;
 };
 mooncallback_context *mooncallback_create(size_t items, size_t bytes, size_t max_message) {
   mooncallback_context *q;
@@ -134,6 +137,64 @@ void mooncallback_retain(mooncallback_context *q) {
   q->refs++;
   unlock(&q->mu);
 }
+/* Keep the original allocation size. A near miss never rounds a live payload up. */
+static unsigned size_class(size_t n) {
+  unsigned i = 0;
+  while (i < 7 && n > ((size_t)64 << (2 * i)))
+    i++;
+  return i;
+}
+static void clear_cache(mooncallback_context *q) {
+  for (unsigned i = 0; i < 8; i++) {
+    while (q->cache[i]) {
+      mooncallback_event *e = q->cache[i];
+      q->cache[i] = e->next;
+      free(e);
+    }
+  }
+  q->cached = 0;
+}
+void mooncallback_set_cache_limit(mooncallback_context *q, size_t bytes) {
+  lock(&q->mu);
+  if (bytes < q->cached)
+    clear_cache(q);
+  q->cache_limit = bytes;
+  unlock(&q->mu);
+}
+static void recycle_locked(mooncallback_context *q, mooncallback_event *e) {
+  size_t bytes = sizeof(*e) + e->capacity;
+  if (q->closed || bytes > q->cache_limit - q->cached) {
+    free(e);
+    return;
+  }
+  unsigned i = size_class(e->capacity);
+  e->next = q->cache[i];
+  q->cache[i] = e;
+  q->cached += bytes;
+}
+void mooncallback_recycle(mooncallback_context *q, mooncallback_event *e) {
+  if (!e) return;
+  lock(&q->mu);
+  recycle_locked(q, e);
+  unlock(&q->mu);
+}
+static mooncallback_event *allocate_locked(mooncallback_context *q, size_t len) {
+  if (q->cached) {
+    mooncallback_event **link = &q->cache[size_class(len)];
+    for (int probe = 0; *link && probe < 4; probe++, link = &(*link)->next) {
+      mooncallback_event *e = *link;
+      if (e->capacity >= len && e->capacity - len <= len) {
+        *link = e->next;
+        q->cached -= sizeof(*e) + e->capacity;
+        q->hits++;
+        return e;
+      }
+    }
+  }
+  mooncallback_event *e = malloc(sizeof(*e) + len);
+  if (e) e->capacity = len;
+  return e;
+}
 void mooncallback_release(mooncallback_context *q) {
   int destroy;
   mooncallback_event *e, *next;
@@ -158,6 +219,7 @@ void mooncallback_release(mooncallback_context *q) {
   pthread_cond_destroy(&q->changed);
   pthread_mutex_destroy(&q->mu);
 #endif
+  clear_cache(q);
   free(q->slots);
   if (q->progress != &q->fallback)
     free(q->progress);
@@ -309,7 +371,7 @@ static mooncallback_result enqueue(mooncallback_context *q, uint32_t id, uint32_
   /* Keep the previous sample until the new one fits and exists. */
   e = owned;
   if (!e) {
-    e = old && old->len == len ? old : malloc(sizeof(*e) + len);
+    e = old && old->len == len ? old : allocate_locked(q, len);
     if (!e)
       return MOONCALLBACK_NOMEM;
     if (len)
@@ -318,7 +380,7 @@ static mooncallback_result enqueue(mooncallback_context *q, uint32_t id, uint32_
   if (old) {
     unlink_event(q, old);
     if (e != old)
-      free(old);
+      recycle_locked(q, old);
     q->coalesced++;
   }
   e->next = NULL;
@@ -371,7 +433,7 @@ mooncallback_event *mooncallback_event_alloc(size_t len, unsigned char **data) {
     return NULL;
   mooncallback_event *e = malloc(sizeof(*e) + len);
   if (e) {
-    e->len = len;
+    e->capacity = e->len = len;
     *data = (unsigned char *)(e + 1);
   }
   return e;
@@ -421,6 +483,7 @@ void mooncallback_close(mooncallback_context *q) {
   if (!q->closed && !q->head)
     set_ready(q, 1);
   q->closed = 1;
+  clear_cache(q);
   wake(q);
   unlock(&q->mu);
 }
@@ -523,6 +586,8 @@ uint64_t mooncallback_counter(mooncallback_context *q, int field) {
   lock(&q->mu);
   n = field == 0   ? q->accepted
       : field == 1 ? q->rejected
+      : field == 5 ? q->cached
+      : field == 6 ? q->hits
       : field == 4 ? q->coalesced
       : field == 2 ? q->items
                    : q->bytes;
@@ -548,7 +613,7 @@ uint64_t mooncallback_mb_discard(mooncallback_context *q, int id, int generation
     next = e->next;
     if (e->id == (uint32_t)id && e->generation == (uint32_t)generation) {
       unlink_event(q, e);
-      free(e);
+      recycle_locked(q, e);
       removed++;
     }
   }
@@ -558,9 +623,15 @@ uint64_t mooncallback_mb_discard(mooncallback_context *q, int id, int generation
   return removed;
 }
 int mooncallback_mb_length(mooncallback_event *e) { return (int)e->len; }
-void mooncallback_mb_copy(mooncallback_event *e, unsigned char *dest) {
-  if (e->len)
-    memcpy(dest, (unsigned char *)(e + 1), e->len);
+void mooncallback_mb_cache(mooncallback_context *q, int bytes) {
+  mooncallback_set_cache_limit(q, (size_t)bytes);
+}
+int mooncallback_mb_byte(mooncallback_event *e, int offset) {
+  return mooncallback_event_data(e)[offset];
+}
+void mooncallback_mb_slice(mooncallback_event *e, int offset, int len, unsigned char *dest) {
+  if (len)
+    memcpy(dest, mooncallback_event_data(e) + offset, (size_t)len);
 }
 int mooncallback_mb_post(mooncallback_context *q, int id, int generation, const unsigned char *p,
                int n) {
