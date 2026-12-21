@@ -53,7 +53,7 @@ pub struct Stats {
 ///|
 struct Slot {
   mut once : Bool
-  mut generation : Int32
+  generation : Int32
   mut handler : ((Bytes) -> DispatchResult)?
 }
 
@@ -62,6 +62,7 @@ pub struct Inbox {
   priv identity : InboxIdentity
   priv context : Context
   priv slots : Array[Slot]
+  priv free_ids : Array[Int32]
   priv mut active_count : Int32
   priv mut closed : Bool
   priv mut disposed : Bool
@@ -86,6 +87,7 @@ pub fn Inbox::new(
     context,
     identity: { marker: Ref(false), },
     slots: [],
+    free_ids: [],
     active_count: 0,
     closed: false,
     disposed: false,
@@ -102,26 +104,56 @@ pub fn Inbox::subscribe(
   self : Inbox,
   handler : (Bytes) -> DispatchResult,
 ) -> Subscription? {
-  if self.closed || raw_closed(self.context) {
+  self.register(0, handler)
+}
+
+///|
+/// Limit pending messages for this subscription. The inbox byte limit is shared.
+pub fn Inbox::subscribe_limited(
+  self : Inbox,
+  max_pending : Int32,
+  handler : (Bytes) -> DispatchResult,
+) -> Subscription? {
+  if max_pending <= 0 {
     return None
   }
-  self.active_count += 1
-  for i = 0; i < self.slots.length(); i = i + 1 {
-    let slot = self.slots[i]
-    if slot.handler is None && slot.generation < 2147483647 {
-      slot.once = false
-      slot.generation += 1
-      slot.handler = Some(handler)
-      return Some({
-        identity: self.identity,
-        id: i,
-        generation: slot.generation,
-      })
-    }
+  self.register(max_pending, handler)
+}
+
+///|
+fn Inbox::register(
+  self : Inbox,
+  limit : Int32,
+  handler : (Bytes) -> DispatchResult,
+) -> Subscription? {
+  if self.closed {
+    return None
   }
-  let id = self.slots.length()
-  self.slots.push({ once: false, generation: 1, handler: Some(handler), })
-  Some({ identity: self.identity, id, generation: 1, })
+  let id = self.free_ids.last().unwrap_or(self.slots.length())
+  let fresh = id == self.slots.length()
+  let generation = if fresh { 1 } else { self.slots[id].generation + 1 }
+  if !raw_register(self.context, id, generation, limit) {
+    return None
+  }
+  let slot : Slot = { once: false, generation, handler: Some(handler), }
+  if fresh {
+    self.slots.push(slot)
+  } else {
+    ignore(self.free_ids.pop())
+    self.slots[id] = slot
+  }
+  self.active_count += 1
+  Some({ identity: self.identity, id, generation, })
+}
+
+///|
+fn Inbox::retire(self : Inbox, id : Int32) -> Unit {
+  let slot = self.slots[id]
+  slot.handler = None
+  self.active_count -= 1
+  if slot.generation < 2147483647 {
+    self.free_ids.push(id)
+  }
 }
 
 ///|
@@ -167,14 +199,13 @@ pub fn Inbox::cancel(self : Inbox, subscription : Subscription) -> Bool {
   if !self.active(subscription) {
     return false
   }
-  self.slots[subscription.id].handler = None
-  self.active_count -= 1
+  self.retire(subscription.id)
   true
 }
 
 ///|
 /// Cancel and reclaim queued payloads for this generation in one scan.
-/// Producers can still post late results. Those are discarded during drain.
+/// Late posts for this generation return Cancelled without occupying space.
 pub fn Inbox::cancel_and_discard(
   self : Inbox,
   subscription : Subscription,
@@ -221,6 +252,7 @@ pub enum PostResult {
   InboxClosed
   InvalidPayload
   OutOfMemory
+  Cancelled
   UnknownStatus(Int32)
 }
 
@@ -289,6 +321,7 @@ fn post_result(code : Int32) -> PostResult {
     3 => InboxClosed
     4 => InvalidPayload
     5 => OutOfMemory
+    6 => Cancelled
     code => UnknownStatus(code)
   }
 }
@@ -432,8 +465,7 @@ pub fn Inbox::drain(
       }
       Some(run) => {
         if self.slots[id].once {
-          self.slots[id].handler = None
-          self.active_count -= 1
+          self.retire(id)
         }
         let buffer : FixedArray[Byte] = FixedArray::make(length, 0)
         event_copy(event, buffer)

@@ -45,6 +45,7 @@ pub fn Inbox::new(items? : Int32, bytes? : Int32, max_message? : Int32) -> Self?
 pub fn Inbox::post(Self, Subscription, Bytes) -> Int32
 pub fn Inbox::stats(Self) -> Stats?
 pub fn Inbox::subscribe(Self, (Bytes) -> DispatchResult) -> Subscription?
+pub fn Inbox::subscribe_limited(Self, Int32, (Bytes) -> DispatchResult) -> Subscription?
 pub fn Inbox::subscribe_once(Self, (Bytes) -> DispatchResult) -> Subscription?
 pub fn[T] Inbox::subscribe_typed(Self, (Bytes) -> T?, (T) -> Bool) -> Subscription?
 pub fn Inbox::try_post(Self, Subscription, Bytes) -> PostResult
@@ -71,6 +72,7 @@ pub enum PostResult {
   InboxClosed
   InvalidPayload
   OutOfMemory
+  Cancelled
   UnknownStatus(Int32)
 }
 

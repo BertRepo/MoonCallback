@@ -48,9 +48,6 @@ extern "C" fn raw_snapshot(p : Context, data : FixedArray[UInt64]) -> Unit = "mo
 extern "C" fn raw_try_retain(p : Context) -> Bool = "mooncallback_mb_try_retain"
 
 ///|
-extern "C" fn raw_closed(p : Context) -> Bool = "mooncallback_is_closed"
-
-///|
 extern "C" fn raw_wait(p : Context, ms : Int32) -> Int32 = "mooncallback_wait_status"
 
 ///|
@@ -92,3 +89,11 @@ extern "C" fn raw_post_final(
   data : Bytes,
   len : Int32,
 ) -> Int32 = "mooncallback_mb_post_final"
+
+///|
+extern "C" fn raw_register(
+  p : Context,
+  id : Int32,
+  generation : Int32,
+  limit : Int32,
+) -> Bool = "mooncallback_mb_register"

@@ -126,6 +126,8 @@ test "cancel and discard frees slots immediately without touching a new generati
   assert_eq(q.wait(0), 0)
   let fresh = q.subscribe(fn(_) { @mooncallback.Delivered }).unwrap()
   assert_eq(old.id, fresh.id)
+  assert_eq(q.post(old, b"x"), 6)
+  assert_eq(q.wait(0), 0)
   assert_true(q.try_post_latest(fresh, b"2") is @mooncallback.Accepted)
   assert_true(!q.cancel_and_discard(old))
   assert_eq(q.wait(0), 1)
@@ -160,10 +162,11 @@ test "purge preserves other subscriptions and rejects foreign tokens" {
   assert_true(q.cancel_and_discard(stale))
   assert_eq(q.stats().unwrap().pending_bytes, 2UL)
   assert_eq(q.post(keep, b"cc"), 0)
-  assert_eq(q.post(stale, b""), 0)
-  assert_true(q.drain() is @mooncallback.Drained(4))
+  assert_eq(q.post(stale, b""), 6)
+  assert_true(q.drain() is @mooncallback.Drained(3))
   assert_eq(seen, [b"a", b"b", b"cc"])
-  assert_eq(q.stats().unwrap().discarded, 4UL)
+  assert_eq(q.stats().unwrap().discarded, 3UL)
+  assert_eq(q.stats().unwrap().rejected, 1UL)
   assert_true(q.dispose())
   assert_true(!q.cancel_and_discard(keep))
   assert_true(q.try_post_latest(keep, b"") is @mooncallback.InboxClosed)
@@ -316,4 +319,30 @@ test "one-shot registration expires before callback and never consumes the next 
   assert_eq(stats.discarded, 1UL)
   assert_eq(stats.handler_errors, 1UL)
   assert_eq(stats.active_subscriptions, 1)
+}
+
+///|
+test "a busy producer cannot take its neighbour's slot" {
+  let q = @mooncallback.Inbox::new(items=2).unwrap()
+  defer ignore(q.dispose())
+  let seen = []
+  let record = fn(data) {
+    seen.push(data)
+    @mooncallback.Delivered
+  }
+  assert_true(q.subscribe_limited(0, record) is None)
+  let a = q.subscribe_limited(1, record).unwrap()
+  let b = q.subscribe(record).unwrap()
+  assert_true(q.try_post_latest(a, b"1") is Accepted)
+  assert_true(q.try_post(a, b"overflow") is Full)
+  assert_true(q.try_post_latest(a, b"2") is Accepted)
+  assert_true(q.try_post_final(a, b"done") is Accepted)
+  assert_true(q.try_post(b, b"read") is Accepted)
+  assert_true(q.drain() is Drained(2))
+  assert_eq(seen, [b"done", b"read"])
+  assert_true(q.try_post(a, b"again") is Accepted)
+  assert_true(q.cancel_and_discard(a))
+  assert_true(q.try_post_latest(a, b"late") is Cancelled)
+  assert_true(q.try_post_final(a, b"late") is Cancelled)
+  assert_eq(q.stats().unwrap().pending, 0UL)
 }

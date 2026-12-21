@@ -23,7 +23,8 @@ typedef enum mooncallback_result {
   MOONCALLBACK_OVERSIZE = 2,
   MOONCALLBACK_CLOSED = 3,
   MOONCALLBACK_INVALID = 4,
-  MOONCALLBACK_NOMEM = 5
+  MOONCALLBACK_NOMEM = 5,
+  MOONCALLBACK_CANCELLED = 6 /* Retired subscription. Do not retry. */
 } mooncallback_result;
 mooncallback_context *mooncallback_create(size_t items, size_t bytes, size_t max_message);
 void mooncallback_retain(mooncallback_context *ctx);

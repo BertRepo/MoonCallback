@@ -38,7 +38,13 @@ struct mooncallback_event {
   size_t len;
   /* Payload immediately follows the header in the same allocation. */
 };
+struct subscription {
+  uint32_t generation, retired;
+  size_t pending, limit;
+};
 struct mooncallback_context {
+  struct subscription *slots;
+  size_t slot_count;
   mutex mu;
   condition changed;
 #ifdef _WIN32
@@ -152,6 +158,7 @@ void mooncallback_release(mooncallback_context *q) {
   pthread_cond_destroy(&q->changed);
   pthread_mutex_destroy(&q->mu);
 #endif
+  free(q->slots);
   if (q->progress != &q->fallback)
     free(q->progress);
   free(q);
@@ -212,6 +219,34 @@ static void wake(mooncallback_context *q) {
 static mooncallback_event **bucket(mooncallback_context *q, uint32_t id) {
   return &q->progress[id % q->buckets];
 }
+/* Only the MoonBit owner registers slots. Standalone C queues accept any id. */
+int mooncallback_mb_register(mooncallback_context *q, int id, int generation, int limit) {
+  size_t index = (size_t)id;
+  lock(&q->mu);
+  if (q->closed || index >= SIZE_MAX / sizeof(*q->slots) / 2) {
+    unlock(&q->mu);
+    return 0;
+  }
+  if (index >= q->slot_count) {
+    size_t count = (index + 1) * 2;
+    struct subscription *slots = realloc(q->slots, count * sizeof(*slots));
+    if (!slots) {
+      unlock(&q->mu);
+      return 0;
+    }
+    memset(slots + q->slot_count, 0, (count - q->slot_count) * sizeof(*slots));
+    q->slots = slots;
+    q->slot_count = count;
+  }
+  struct subscription *slot = &q->slots[index];
+  if (slot->limit)
+    slot->retired = slot->generation;
+  slot->generation = (uint32_t)generation;
+  slot->limit = (size_t)limit;
+  slot->pending = 0;
+  unlock(&q->mu);
+  return 1;
+}
 static void unlink_event(mooncallback_context *q, mooncallback_event *e) {
   if (e->latest) {
     mooncallback_event **link = bucket(q, e->id);
@@ -227,6 +262,9 @@ static void unlink_event(mooncallback_context *q, mooncallback_event *e) {
     e->next->prev = e->prev;
   else
     q->tail = e->prev;
+  if (e->id < q->slot_count && q->slots[e->id].generation == e->generation &&
+      q->slots[e->id].limit)
+    q->slots[e->id].pending--;
   q->items--;
   q->bytes -= e->len;
 }
@@ -238,11 +276,16 @@ static mooncallback_result enqueue(mooncallback_context *q, uint32_t id, uint32_
   int was_empty = !q->head;
   if (q->closed)
     return MOONCALLBACK_CLOSED;
+  struct subscription *slot = id < q->slot_count ? &q->slots[id] : NULL;
+  if (slot && slot->retired && generation <= slot->retired)
+    return MOONCALLBACK_CANCELLED;
+  int limited = slot && slot->limit && generation == slot->generation;
   if (len && !data)
     return MOONCALLBACK_INVALID;
   if (len > q->max_message || len > q->max_bytes || len > SIZE_MAX - sizeof(*e))
     return MOONCALLBACK_OVERSIZE;
-  int full = q->items >= q->max_items || len > q->max_bytes - q->bytes;
+  int at_limit = limited && slot->pending >= slot->limit;
+  int full = at_limit || q->items >= q->max_items || len > q->max_bytes - q->bytes;
   if (mode == LATEST && !q->progress) {
     q->buckets = q->max_items < 4096 ? q->max_items : 4096;
     q->progress = calloc(q->buckets, sizeof(*q->progress));
@@ -256,7 +299,7 @@ static mooncallback_result enqueue(mooncallback_context *q, uint32_t id, uint32_
       if (old->id == id && old->generation == generation)
         break;
   }
-  if ((!old && q->items >= q->max_items) ||
+  if ((!old && (at_limit || q->items >= q->max_items)) ||
       len > q->max_bytes - q->bytes + (old ? old->len : 0))
     return MOONCALLBACK_FULL;
 
@@ -288,6 +331,8 @@ static mooncallback_result enqueue(mooncallback_context *q, uint32_t id, uint32_
   else
     q->head = e;
   q->tail = e;
+  if (limited)
+    slot->pending++;
   q->items++;
   q->bytes += len;
   q->accepted++;
@@ -435,6 +480,9 @@ uint64_t mooncallback_mb_discard(mooncallback_context *q, int id, int generation
   mooncallback_event *e, *next;
   uint64_t removed = 0;
   lock(&q->mu);
+  /* No producer can insert between retiring the generation and purging it. */
+  if ((size_t)id < q->slot_count && q->slots[id].generation == (uint32_t)generation)
+    q->slots[id].retired = (uint32_t)generation;
   for (e = q->head; e; e = next) {
     next = e->next;
     if (e->id == (uint32_t)id && e->generation == (uint32_t)generation) {
