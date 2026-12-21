@@ -1,0 +1,8 @@
+import {
+  "mooncallback/mooncallback" @notify,
+}
+
+options(
+  "native-stub": [ "request.c" ],
+  link: { "native": { "cc-link-flags": "-pthread" } },
+)

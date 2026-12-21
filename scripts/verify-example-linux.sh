@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: bash scripts/verify-example-linux.sh {cpp|rust|tasks|curl|glib|sdl|async|mixed|sqlite}" >&2
+  echo "Usage: bash scripts/verify-example-linux.sh {cpp|rust|tasks|curl|glib|sdl|async|mixed|sqlite|request}" >&2
   exit 2
 }
 
@@ -17,7 +17,7 @@ moon_home=${MOONCALLBACK_MOON_HOME:-}
 case "$example" in
   cpp) moon_home=${moon_home:-${MOON_HOME:-$HOME/.moon}} ;;
   rust|async) moon_home=${moon_home:-${MOON_HOME:-}} ;;
-  tasks|curl|glib|mixed|sqlite) ;;
+  tasks|curl|glib|mixed|sqlite|request) ;;
   sdl)
     cd "$(dirname "$0")/.."
     if [[ -n $moon_home ]]; then
@@ -54,6 +54,11 @@ case "$example" in
         worker.rs -o "$out/libnn_rust.a"
     fi
     export LIBRARY_PATH="$out${LIBRARY_PATH:+:$LIBRARY_PATH}"
+    ;;
+  request)
+    check_c -pthread workers.c ../../extensions/request/request.c
+    runner=(timeout 60s)
+    "${runner[@]}" moon test . --target native --target-dir "$out" -j 1
     ;;
   tasks)
     check_c -pthread tasks.c

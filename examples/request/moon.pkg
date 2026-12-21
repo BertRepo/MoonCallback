@@ -1,0 +1,11 @@
+import {
+  "mooncallback/mooncallback" @notify,
+  "mooncallback/request" @rpc,
+}
+
+pkgtype(kind: "executable")
+
+options(
+  "native-stub": [ "workers.c" ],
+  link: { "native": { "cc-link-flags": "-pthread" } },
+)
