@@ -1,0 +1,9 @@
+[package]
+name = "mooncallback"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/BertRepo/MoonCallback"
+description = "Owned sender and single-threaded receiver for MoonCallback ABI v2"
+links = "mooncallback"
+publish = false

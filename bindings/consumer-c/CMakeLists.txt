@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.15)
+project(consumer LANGUAGES C)
+find_package(MoonCallback 0.1 CONFIG REQUIRED)
+add_executable(consumer main.c)
+target_link_libraries(consumer PRIVATE MoonCallback::mooncallback)
+enable_testing()
+add_test(NAME installed_queue COMMAND consumer)
