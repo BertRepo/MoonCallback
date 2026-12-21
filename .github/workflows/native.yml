@@ -22,9 +22,9 @@ jobs:
       - name: Install the native library and run C and Rust consumers
         run: bash bindings/verify.sh
       - name: Shared SDL2 and GLib inbox
-        run: bash examples/mixed/run.sh
+        run: bash scripts/verify-example-linux.sh mixed
       - name: Read SQLite samples in batches
-        run: bash examples/sqlite/run.sh
+        run: bash scripts/verify-example-linux.sh sqlite
       - name: C++ and Rust worker lifetimes
         run: |
           bash scripts/verify-example-linux.sh cpp

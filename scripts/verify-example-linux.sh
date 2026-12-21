@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: bash scripts/verify-example-linux.sh {cpp|rust|tasks|curl|glib|sdl|async}" >&2
+  echo "Usage: bash scripts/verify-example-linux.sh {cpp|rust|tasks|curl|glib|sdl|async|mixed|sqlite}" >&2
   exit 2
 }
 
@@ -17,7 +17,7 @@ moon_home=${MOONCALLBACK_MOON_HOME:-}
 case "$example" in
   cpp) moon_home=${moon_home:-${MOON_HOME:-$HOME/.moon}} ;;
   rust|async) moon_home=${moon_home:-${MOON_HOME:-}} ;;
-  tasks|curl|glib) ;;
+  tasks|curl|glib|mixed|sqlite) ;;
   sdl)
     cd "$(dirname "$0")/.."
     if [[ -n $moon_home ]]; then
@@ -65,13 +65,25 @@ case "$example" in
     runner=(timeout 120s)
     ;;
   curl) check_c curl_adapter.c ;;
-  glib)
-    pkg-config --modversion glib-2.0
+  sqlite)
+    check_c -pthread samples.c
+    runner=(timeout 60s)
+    ;;
+  glib|mixed)
+    packages=(glib-2.0)
+    source=glib_adapter.c
+    if [[ $example == mixed ]]; then
+      packages+=(sdl2)
+      export SDL_VIDEODRIVER=dummy
+      source=mixed.c
+      runner=(timeout 60s)
+    fi
+    pkg-config --modversion "${packages[@]}"
     # GLib installs glibconfig.h in a separate, architecture-dependent directory.
-    for flag in $(pkg-config --cflags-only-I glib-2.0); do
+    for flag in $(pkg-config --cflags-only-I "${packages[@]}"); do
       export CPATH="${flag#-I}${CPATH:+:$CPATH}"
     done
-    check_c glib_adapter.c
+    check_c "$source"
     ;;
 esac
 "${runner[@]}" moon run . --target native --target-dir "$out" -j 1
