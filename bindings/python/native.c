@@ -1,5 +1,5 @@
 #include <Python.h>
-#include "../../mooncallback.h"
+#include "mooncallback.h"
 
 #if MOONCALLBACK_ABI_VERSION != 2
 #error Expected MoonCallback ABI v2
@@ -57,11 +57,16 @@ static PyObject *get_event(PyObject *self, PyObject *args) {
     if (!q)
         return NULL;
     mooncallback_event *event = NULL;
-    Py_BEGIN_ALLOW_THREADS
-    status = mooncallback_wait_status(q, timeout);
+    /* Give the main thread opportunities to process Ctrl+C while idle. */
+    do {
+        Py_BEGIN_ALLOW_THREADS
+        status = mooncallback_wait_status(q, timeout < 0 ? 100 : timeout);
+        Py_END_ALLOW_THREADS
+        if (PyErr_CheckSignals() < 0)
+            return NULL;
+    } while (timeout < 0 && status == 0);
     if (status == 1)
         event = mooncallback_pop(q);
-    Py_END_ALLOW_THREADS
     if (status == -1)
         Py_RETURN_NONE;
     if (!event) {

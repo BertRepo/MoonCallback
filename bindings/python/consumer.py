@@ -15,6 +15,18 @@ class Consumer(unittest.TestCase):
         self.assertIn(Path(sys.prefix), Path(mooncallback.__file__).parents)
         self.assertEqual(mooncallback.ABI_VERSION, 2)
 
+    def test_interrupt_idle_wait(self):
+        import _thread
+        with Queue() as q:
+            interrupt = threading.Timer(0.05, _thread.interrupt_main)
+            interrupt.start()
+            try:
+                self.assertRaises(KeyboardInterrupt, q.get, -1)
+            finally:
+                interrupt.join()
+            q.post(1, 2, b'live')
+            self.assertEqual(q.get(), (1, 2, b'live'))
+
     def test_concurrent_fifo(self):
         barrier = threading.Barrier(5)
         with Queue(4000, 16000, 4) as q, ThreadPoolExecutor(4) as pool:

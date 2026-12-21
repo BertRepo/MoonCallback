@@ -17,7 +17,7 @@ with Queue() as events:
 
 `Queue(items=1024, max_bytes=1048576, max_message=65536)` bounds the event count, total payload bytes and bytes per message. All limits must be positive. `post(id, generation, data)` copies immutable `bytes`, including empty messages. Both numbers are unsigned 32-bit integers. A full queue raises `queue.Full`. `mooncallback.Oversize` means draining cannot make the message fit.
 
-Only the creating thread can call `get()`. Negative timeouts wait indefinitely, zero polls, and an expired wait raises `TimeoutError`. Both posting and waiting release the GIL.
+Only the creating thread can call `get()`. Negative timeouts wait indefinitely, zero polls, and an expired wait raises `TimeoutError`. Both posting and waiting release the GIL. An indefinite wait checks Python signals every 100 ms so Ctrl+C can interrupt the main thread.
 
 Any thread can `close()` to wake the consumer and stop new posts. Drain remaining events before leaving `with`. Posting after close and reading a drained closed queue raise `mooncallback.Closed`. `release()` or leaving `with` closes the queue and discards unread events once in-flight calls finish. Later reads and posts raise `mooncallback.Released`. Both shutdown methods are idempotent.
 
@@ -26,8 +26,8 @@ Any thread can `close()` to wake the consumer and stop new posts. Drain remainin
 From the repository root, use a standard GIL build of CPython 3.8+ with development headers, pip and venv. Linux needs a C compiler and pthreads. Windows needs MSVC with the Windows SDK. If setuptools cannot find MSVC, open an x64 Developer Command Prompt and run `set DISTUTILS_USE_SDK=1` there. Build separately for each platform and architecture.
 
 ```sh
-python -m pip install "setuptools>=68" wheel
-python -m pip wheel --no-build-isolation --no-deps ./bindings/python -w dist
+python -m pip install build "setuptools>=68" wheel
+python -m build --no-isolation ./bindings/python --outdir dist
 python -m pip install --no-index --find-links dist mooncallback
 ```
 
@@ -38,4 +38,4 @@ python bindings/python/verify.py
 python3.10 bindings/python/verify.py python3.12
 ```
 
-The extension compiles the repository's ABI v2 core directly. Build the wheel from the checkout and distribute the wheel to applications.
+The build first creates a source archive with the ABI v2 C source, header and Apache license from the repository root. It then builds the wheel from that archive. To rebuild on another machine with the build tools installed, copy the archive there and run `python -m pip wheel --no-index --no-build-isolation --no-deps mooncallback-0.1.0.tar.gz`. CI checks the archived files against the originals and verifies the wheel license before running the consumer tests.
