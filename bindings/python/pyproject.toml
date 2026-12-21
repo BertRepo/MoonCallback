@@ -1,0 +1,10 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mooncallback"
+version = "0.1.0"
+description = "Bounded FIFO for worker notifications to a single Python owner thread"
+requires-python = ">=3.8"
+readme = "README.md"
