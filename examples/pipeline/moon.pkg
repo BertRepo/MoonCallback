@@ -1,0 +1,14 @@
+import {
+  "mooncallback/mooncallback" @notify,
+}
+
+pkgtype(kind: "executable")
+
+options(
+  "native-stub": [ "pipeline.c", "ort.c" ],
+  link: {
+    "native": {
+      "cc-link-flags": "-lcurl -lonnxruntime -lsqlite3 -lm -lpthread",
+    },
+  },
+)
