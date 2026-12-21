@@ -460,6 +460,32 @@ static void test_retirement(void) {
   mooncallback_release(q);
 }
 
+static void test_owned_frame(void) {
+  const size_t size = 1920 * 1080 * 3;
+  mooncallback_context *q = mooncallback_mb_create(1, (int)size, (int)size);
+  assert(q && mooncallback_mb_register(q, 0, 1, 1));
+  unsigned char *pixels;
+  assert(!mooncallback_event_alloc(SIZE_MAX, &pixels));
+  mooncallback_event *frame = mooncallback_event_alloc(size, &pixels);
+  assert(frame && pixels);
+  memset(pixels, 0x7f, size);
+  assert(mooncallback_post(q, 0, 1, NULL, 0) == MOONCALLBACK_ACCEPTED);
+  assert(mooncallback_post_owned(q, 0, 1, frame) == MOONCALLBACK_FULL);
+  mooncallback_event_free(mooncallback_pop(q));
+  assert(mooncallback_post_owned(q, 0, 1, frame) == MOONCALLBACK_ACCEPTED);
+  mooncallback_event *received = mooncallback_pop(q);
+  assert(received == frame && mooncallback_event_data(received) == pixels);
+  assert(mooncallback_event_length(received) == size && pixels[size - 1] == 0x7f);
+  assert(mooncallback_post_owned(q, 0, 1, received) == MOONCALLBACK_ACCEPTED);
+  assert(mooncallback_mb_discard(q, 0, 1) == 1);
+  frame = mooncallback_event_alloc(0, &pixels);
+  assert(frame && mooncallback_post_owned(q, 0, 1, frame) == MOONCALLBACK_CANCELLED);
+  mooncallback_close(q);
+  assert(mooncallback_post_owned(q, 0, 1, frame) == MOONCALLBACK_CLOSED);
+  mooncallback_event_free(frame);
+  mooncallback_release(q);
+}
+
 static void test_batch(void) {
   mooncallback_context *q = mooncallback_create(2, 8, 4);
   mooncallback_message batch[] = {{1, 2, "a", 1}, {2, 3, NULL, 0}, {3, 4, "xyz", 3}};
@@ -492,6 +518,7 @@ static void test_batch(void) {
 int main(void) {
   int i, round;
   assert(nn_close(42) == 42);
+  test_owned_frame();
   test_retirement();
   test_batch();
   test_latest();

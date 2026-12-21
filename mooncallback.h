@@ -10,7 +10,7 @@ extern "C" {
  * A caller must OWN a context reference before post/retain/wait. Retain before
  * publishing to a worker; release after unregister quiescence or worker join.
  * retain cannot resurrect a released pointer. close does NOT release
- * references. FIFO linearization under mutex; input is copied before ACCEPTED
+ * references. FIFO linearization under mutex; ordinary post input is copied before ACCEPTED
  * returns. Zero-byte messages count against item capacity. Limits must be
  * nonzero. MOONCALLBACK_OVERSIZE means the message cannot fit even in an empty queue.
  * MOONCALLBACK_FULL means draining can make room. mooncallback_post never evicts or retries.
@@ -31,6 +31,13 @@ void mooncallback_retain(mooncallback_context *ctx);
 void mooncallback_release(mooncallback_context *ctx);
 mooncallback_result mooncallback_post(mooncallback_context *ctx, uint32_t id, uint32_t generation,
                   const void *data, size_t len);
+/* Allocate an event and fill all len bytes via *data before posting. Only
+ * pass owned events returned by event_alloc or pop. ACCEPTED transfers the
+ * event to the queue and invalidates caller access. On any other result the
+ * caller must retry or call mooncallback_event_free. FIFO only. */
+mooncallback_event *mooncallback_event_alloc(size_t len, unsigned char **data);
+mooncallback_result mooncallback_post_owned(mooncallback_context *ctx, uint32_t id,
+                                          uint32_t generation, mooncallback_event *event);
 typedef struct mooncallback_message {
   uint32_t id, generation;
   const void *data;

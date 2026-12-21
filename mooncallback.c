@@ -271,7 +271,8 @@ static void unlink_event(mooncallback_context *q, mooncallback_event *e) {
 
 enum post_mode { FIFO, LATEST, FINAL };
 static mooncallback_result enqueue(mooncallback_context *q, uint32_t id, uint32_t generation,
-                         const void *data, size_t len, enum post_mode mode) {
+                         const void *data, size_t len, enum post_mode mode,
+                          mooncallback_event *owned) {
   mooncallback_event *e, *old = NULL;
   int was_empty = !q->head;
   if (q->closed)
@@ -306,11 +307,14 @@ static mooncallback_result enqueue(mooncallback_context *q, uint32_t id, uint32_
     return MOONCALLBACK_FULL;
 
   /* Keep the previous sample until the new one fits and exists. */
-  e = old && old->len == len ? old : (mooncallback_event *)malloc(sizeof(*e) + len);
-  if (!e)
-    return MOONCALLBACK_NOMEM;
-  if (len)
-    memcpy(e + 1, data, len);
+  e = owned;
+  if (!e) {
+    e = old && old->len == len ? old : malloc(sizeof(*e) + len);
+    if (!e)
+      return MOONCALLBACK_NOMEM;
+    if (len)
+      memcpy(e + 1, data, len);
+  }
   if (old) {
     unlink_event(q, old);
     if (e != old)
@@ -346,10 +350,11 @@ static mooncallback_result enqueue(mooncallback_context *q, uint32_t id, uint32_
 }
 
 static mooncallback_result post(mooncallback_context *q, uint32_t id, uint32_t generation,
-                      const void *data, size_t len, enum post_mode mode) {
+                      const void *data, size_t len, enum post_mode mode,
+                          mooncallback_event *owned) {
   mooncallback_result result;
   lock(&q->mu);
-  result = enqueue(q, id, generation, data, len, mode);
+  result = enqueue(q, id, generation, data, len, mode, owned);
   if (result != MOONCALLBACK_ACCEPTED)
     q->rejected++;
   unlock(&q->mu);
@@ -358,7 +363,25 @@ static mooncallback_result post(mooncallback_context *q, uint32_t id, uint32_t g
 
 mooncallback_result mooncallback_post(mooncallback_context *q, uint32_t id, uint32_t generation,
                   const void *data, size_t len) {
-  return post(q, id, generation, data, len, FIFO);
+  return post(q, id, generation, data, len, FIFO, NULL);
+}
+
+mooncallback_event *mooncallback_event_alloc(size_t len, unsigned char **data) {
+  if (!data || len > SIZE_MAX - sizeof(mooncallback_event))
+    return NULL;
+  mooncallback_event *e = malloc(sizeof(*e) + len);
+  if (e) {
+    e->len = len;
+    *data = (unsigned char *)(e + 1);
+  }
+  return e;
+}
+
+mooncallback_result mooncallback_post_owned(mooncallback_context *q, uint32_t id,
+                                          uint32_t generation, mooncallback_event *e) {
+  if (!e)
+    return MOONCALLBACK_INVALID;
+  return post(q, id, generation, e + 1, e->len, FIFO, e);
 }
 
 mooncallback_result mooncallback_post_batch(mooncallback_context *q,
@@ -374,7 +397,7 @@ mooncallback_result mooncallback_post_batch(mooncallback_context *q,
   lock(&q->mu);
   for (i = 0; i < count; i++) {
     const mooncallback_message *m = &messages[i];
-    result = enqueue(q, m->id, m->generation, m->data, m->len, FIFO);
+    result = enqueue(q, m->id, m->generation, m->data, m->len, FIFO, NULL);
     if (result != MOONCALLBACK_ACCEPTED) {
       q->rejected++;
       break;
@@ -387,11 +410,11 @@ mooncallback_result mooncallback_post_batch(mooncallback_context *q,
 
 mooncallback_result mooncallback_post_latest(mooncallback_context *q, uint32_t id, uint32_t generation,
                          const void *data, size_t len) {
-  return post(q, id, generation, data, len, LATEST);
+  return post(q, id, generation, data, len, LATEST, NULL);
 }
 mooncallback_result mooncallback_post_final(mooncallback_context *q, uint32_t id, uint32_t generation,
                         const void *data, size_t len) {
-  return post(q, id, generation, data, len, FINAL);
+  return post(q, id, generation, data, len, FINAL, NULL);
 }
 void mooncallback_close(mooncallback_context *q) {
   lock(&q->mu);
