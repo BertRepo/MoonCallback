@@ -22,11 +22,14 @@ public final class Queue implements AutoCloseable {
     }
 
     private final Thread owner = Thread.currentThread();
+    private final int messageLimit;
+    private boolean stopped;
     private long handle;
 
     public Queue(int items, int bytes, int maxMessage) {
         if (items <= 0 || bytes <= 0 || maxMessage <= 0)
             throw new IllegalArgumentException("Limits must be positive");
+        messageLimit = Math.min(bytes, maxMessage);
         handle = create(items, bytes, maxMessage);
         if (handle == 0) throw new OutOfMemoryError("mooncallback_create");
     }
@@ -39,13 +42,17 @@ public final class Queue implements AutoCloseable {
     /** Copies the payload before ACCEPTED. Treat id and generation as unsigned bit patterns. */
     public synchronized Result post(int id, int generation, byte[] data) {
         Objects.requireNonNull(data);
-        if (handle == 0) return Result.CLOSED;
+        if (stopped) return Result.CLOSED;
+        if (data.length > messageLimit) return Result.OVERSIZE;
         return RESULTS[send(handle, id, generation, data)];
     }
 
     /** Stop accepting posts, wake waiters and keep pending events readable. */
     public synchronized void shutdown() {
-        if (handle != 0) stop(handle);
+        if (!stopped) {
+            stop(handle);
+            stopped = true;
+        }
     }
 
     /** Negative waits indefinitely. Returns 1 for ready, 0 for timeout, -1 for closed and empty. */
@@ -67,7 +74,7 @@ public final class Queue implements AutoCloseable {
     @Override public synchronized void close() {
         checkOwner();
         if (handle != 0) {
-            stop(handle);
+            shutdown();
             release(handle);
             handle = 0;
         }

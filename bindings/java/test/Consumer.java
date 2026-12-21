@@ -47,6 +47,19 @@ public final class Consumer {
         check(Arrays.equals(saved.data, new byte[] {1, 0, -1}));
     }
 
+    private static void limits(int bytes, int maxMessage) {
+        byte[] large = new byte[1024 * 1024];
+        Queue q = new Queue(1, bytes, maxMessage);
+        try (Queue queue = q) {
+            check(queue.post(1, 2, new byte[4]) == OVERSIZE);
+            check(queue.post(1, 2, large) == OVERSIZE);
+            check(queue.post(1, 2, new byte[3]) == ACCEPTED);
+            queue.shutdown();
+            check(queue.post(1, 2, large) == CLOSED);
+        }
+        check(q.post(1, 2, large) == CLOSED);
+    }
+
     private static void closeRace() throws Exception {
         Queue q = new Queue(16, 16, 1);
         CountDownLatch started = new CountDownLatch(1);
@@ -71,6 +84,8 @@ public final class Consumer {
     }
 
     public static void main(String[] args) throws Exception {
+        limits(3, 8);
+        limits(8, 3);
         delivery();
         for (int i = 0; i < 100; i++) closeRace();
         System.out.println("Java JNI delivery and 100 close races passed");
