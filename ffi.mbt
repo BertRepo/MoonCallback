@@ -22,7 +22,7 @@ extern "C" fn raw_close(p : Context) -> Unit = "mooncallback_close"
 extern "C" fn raw_release(p : Context) -> Unit = "mooncallback_release"
 
 ///|
-extern "C" fn raw_pop_fair(p : Context) -> Event = "mooncallback_mb_pop_fair"
+extern "C" fn raw_fair(p : Context) -> Unit = "mooncallback_mb_fair"
 
 ///|
 extern "C" fn raw_pop(p : Context) -> Event = "mooncallback_pop"

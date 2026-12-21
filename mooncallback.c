@@ -41,6 +41,7 @@ struct mooncallback_event {
 struct subscription {
   uint32_t generation, retired;
   size_t pending, limit, bytes, byte_limit;
+  mooncallback_event *last;
 };
 struct mooncallback_context {
   struct subscription *slots;
@@ -59,7 +60,7 @@ struct mooncallback_context {
 #endif
   size_t refs, items, bytes, max_items, max_bytes, max_message;
   int closed, managed;
-  uint32_t next_id;
+  int fair;
   uint64_t accepted, rejected, coalesced;
   mooncallback_event *head, *tail;
   mooncallback_event **progress, *fallback;
@@ -321,6 +322,8 @@ static void unlink_event(mooncallback_context *q, mooncallback_event *e) {
       link = &(*link)->bucket_next;
     *link = e->bucket_next;
   }
+  if (q->fair && q->slots[e->id].last == e)
+    q->slots[e->id].last = e->prev && e->prev->id == e->id ? e->prev : NULL;
   if (e->prev)
     e->prev->next = e->next;
   else
@@ -394,22 +397,28 @@ static mooncallback_result enqueue(mooncallback_context *q, uint32_t id, uint32_
       recycle_locked(q, old);
     q->coalesced++;
   }
-  e->next = NULL;
   e->id = id;
   e->generation = generation;
   e->len = len;
   e->latest = mode == LATEST;
-  e->prev = q->tail;
+  /* Fair queues keep each id in one contiguous group. */
+  e->prev = q->fair && slot->last ? slot->last : q->tail;
+  if (q->fair)
+    slot->last = e;
   if (e->latest) {
     mooncallback_event **link = bucket(q, id);
     e->bucket_next = *link;
     *link = e;
   }
-  if (q->tail)
-    q->tail->next = e;
+  e->next = e->prev ? e->prev->next : NULL;
+  if (e->prev)
+    e->prev->next = e;
   else
     q->head = e;
-  q->tail = e;
+  if (e->next)
+    e->next->prev = e;
+  else
+    q->tail = e;
   if (limited) {
     slot->pending++;
     slot->bytes += len;
@@ -575,32 +584,25 @@ size_t mooncallback_pop_batch(mooncallback_context *q, mooncallback_event **even
   while (n < capacity && q->head) {
     mooncallback_event *e = q->head;
     unlink_event(q, e);
+    if (q->fair) {
+      mooncallback_event *last = q->slots[e->id].last;
+      if (last && last != q->tail) {
+        /* Move the rest of this source behind all other ready sources. */
+        mooncallback_event *first = q->head;
+        q->head = last->next;
+        q->head->prev = NULL;
+        q->tail->next = first;
+        first->prev = q->tail;
+        last->next = NULL;
+        q->tail = last;
+      }
+    }
     events[n++] = e;
   }
   if (n && !q->head && !q->closed)
     set_ready(q, 0);
   unlock(&q->mu);
   return n;
-}
-/* Owner opt-in. Unsigned distance wraps around to the lowest waiting id.
- * Keep the first match for each id, including across generation changes. */
-mooncallback_event *mooncallback_mb_pop_fair(mooncallback_context *q) {
-  lock(&q->mu);
-  mooncallback_event *best = q->head;
-  for (mooncallback_event *e = best; e; e = e->next) {
-    if (e->id - q->next_id < best->id - q->next_id)
-      best = e;
-    if (best->id == q->next_id)
-      break;
-  }
-  if (best) {
-    q->next_id = best->id + 1;
-    unlink_event(q, best);
-    if (!q->head && !q->closed)
-      set_ready(q, 0);
-  }
-  unlock(&q->mu);
-  return best;
 }
 mooncallback_event *mooncallback_pop(mooncallback_context *q) {
   mooncallback_event *event = NULL;
@@ -656,6 +658,8 @@ uint64_t mooncallback_mb_discard(mooncallback_context *q, int id, int generation
   return removed;
 }
 int mooncallback_mb_length(mooncallback_event *e) { return (int)e->len; }
+/* Called only during inbox construction, before publishing the context. */
+void mooncallback_mb_fair(mooncallback_context *q) { q->fair = 1; }
 void mooncallback_mb_cache(mooncallback_context *q, int bytes) {
   mooncallback_set_cache_limit(q, (size_t)bytes);
 }

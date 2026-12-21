@@ -423,3 +423,50 @@ test "byte quota charges replacements only for their net change" {
   assert_eq(q.post(c, b"12345"), 0)
   assert_true(q.dispose())
 }
+
+///|
+test "new subscriptions cannot jump ahead of a waiting source" {
+  let q = @mooncallback.Inbox::new(fair=true).unwrap()
+  let seen = []
+  let add = fn(b : Bytes) {
+    seen.push(b)
+    @mooncallback.Delivered
+  }
+  let a = q.subscribe(add).unwrap()
+  assert_eq(q.post(a, b"a"), 0)
+  assert_eq(q.post(a, b"aa"), 0)
+  ignore(q.drain(max_events=1))
+  let b = q.subscribe(add).unwrap()
+  assert_eq(q.post(b, b"b"), 0)
+  ignore(q.drain())
+  assert_true(q.dispose())
+  assert_eq(seen, [b"a", b"aa", b"b"])
+}
+
+///|
+test "fair dispatch keeps each source contiguous across replacement and retirement" {
+  let q = @mooncallback.Inbox::new(fair=true, cache_bytes=8192).unwrap()
+  let seen = []
+  let add = fn(b : Bytes) {
+    seen.push(b)
+    @mooncallback.Delivered
+  }
+  let a = q.subscribe_limited(3, add, max_bytes=6).unwrap()
+  let b = q.subscribe(add).unwrap()
+  let c = q.subscribe(add).unwrap()
+  ignore(q.post(a, b"a"))
+  ignore(q.post(b, b"b"))
+  ignore(q.try_post_latest(a, b"x"))
+  ignore(q.post(c, b"c"))
+  ignore(q.post(a, b"aa"))
+  ignore(q.post(b, b"bb"))
+  assert_true(q.try_post_latest(a, b"xx") is @mooncallback.Accepted)
+  assert_true(q.try_post_final(a, b"end") is @mooncallback.Accepted)
+  ignore(q.drain(max_events=1))
+  ignore(q.cancel_and_discard(b))
+  let d = q.subscribe(add).unwrap()
+  assert_eq(q.post(d, b"d"), 0)
+  ignore(q.drain())
+  assert_true(q.dispose())
+  assert_eq(seen, [b"a", b"c", b"aa", b"d", b"end"])
+}

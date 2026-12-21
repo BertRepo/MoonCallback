@@ -100,7 +100,6 @@ struct Slot {
 pub struct Inbox {
   priv identity : InboxIdentity
   priv context : Context
-  priv fair : Bool
   priv caching : Bool
   priv slots : Array[Slot]
   priv free_ids : Array[Int32]
@@ -129,11 +128,13 @@ pub fn Inbox::new(
   if context_null(context) {
     return None
   }
+  if fair {
+    raw_fair(context)
+  }
   if cache_bytes > 0 {
     raw_cache(context, cache_bytes)
   }
   Some({
-    fair,
     caching: cache_bytes > 0,
     context,
     identity: { marker: Ref(false), },
@@ -512,11 +513,7 @@ pub fn Inbox::drain(
   let mut bytes = 0
   // Soft byte budget: one event may exceed remaining bytes, ensuring progress.
   while count < max_events && bytes < max_bytes && !self.closed {
-    let event = if self.fair {
-      raw_pop_fair(self.context)
-    } else {
-      raw_pop(self.context)
-    }
+    let event = raw_pop(self.context)
     if event_null(event) {
       break
     }
