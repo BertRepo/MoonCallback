@@ -1,17 +1,4 @@
 ///|
-#external
-priv type Watch
-
-///|
-extern "C" fn watch(ctx : @notify.Context, pipe : @types.Fd) -> Watch = "mooncallback_async_watch"
-
-///|
-extern "C" fn failed(w : Watch) -> Bool = "mooncallback_async_failed"
-
-///|
-extern "C" fn unwatch(w : Watch) -> Unit = "mooncallback_async_unwatch"
-
-///|
 #derive(Debug)
 pub suberror WatchError
 
@@ -21,15 +8,8 @@ async fn wait_pending(inbox : @notify.Inbox) -> @notify.WaitResult {
     return inbox.wait_status(0)
   }
   defer ignore(lease.release())
-  let buf = FixedArray::make(1, b'\x00')
   for ;; {
-    let (reader, writer) = @pipe.pipe()
-    defer reader.close()
-    defer writer.close()
-    let w = watch(lease.context().unwrap(), writer.fd())
-    guard !failed(w) else { raise WatchError }
-    defer unwatch(w)
-    guard reader.read(buf) == 1 && buf[0] == b'\x01' else { raise WatchError }
+    wait_signal(lease.context().unwrap())
     // Another consumer may already have drained the queue.
     match inbox.wait_status(0) {
       TimedOut => continue

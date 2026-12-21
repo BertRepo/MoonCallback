@@ -1,11 +1,11 @@
-/* The lease and the private async pipe outlive unregister, including on cancel. */
+/* One reader per async loop. The pipe carries a single wake byte. Completions
+ * stay here until the owner takes them, even if that reader is cancelled. */
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
 #define _GNU_SOURCE
 #include <errno.h>
-#include <fcntl.h>
 #include <pthread.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
@@ -14,178 +14,231 @@
 #include <stdlib.h>
 #include <stdint.h>
 
-/* The core module may be installed separately. Only borrow its ABI v2 signal. */
 typedef struct mooncallback_context mooncallback_context;
-#ifdef _WIN32
-extern void *mooncallback_wait_handle(mooncallback_context *ctx);
-#else
-extern int mooncallback_poll_fd(mooncallback_context *ctx);
-#endif
+
+int64_t mooncallback_async_key(mooncallback_context *ctx) {
+  return (int64_t)(intptr_t)ctx;
+}
 
 #ifdef _WIN32
-struct watch {
-  PTP_WAIT wait;
+extern void *mooncallback_wait_handle(mooncallback_context *ctx);
+
+struct hub {
+  SRWLOCK lock;
   HANDLE pipe, done;
+  struct watch *ready;
 };
+
+struct watch {
+  struct hub *hub;
+  struct watch *next, **link;
+  PTP_WAIT wait;
+  int64_t id;
+};
+
+struct hub *mooncallback_async_open(void) {
+  struct hub *h = calloc(1, sizeof(*h));
+  if (!h) return NULL;
+  InitializeSRWLock(&h->lock);
+  h->done = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (h->done) return h;
+  free(h);
+  return NULL;
+}
+
+void mooncallback_async_close(struct hub *h) {
+  CloseHandle(h->done);
+  free(h);
+}
 
 static void CALLBACK notify(PTP_CALLBACK_INSTANCE instance, void *arg,
                             PTP_WAIT wait, TP_WAIT_RESULT result) {
   struct watch *w = arg;
+  struct hub *h = w->hub;
   (void)instance;
   (void)wait;
-  unsigned char byte = result == WAIT_OBJECT_0;
-  DWORD written;
-  OVERLAPPED op = {0};
-  /* Suppress IOCP delivery for this foreign OVERLAPPED. */
-  op.hEvent = (HANDLE)((ULONG_PTR)w->done | 1);
-  BOOL ok = WriteFile(w->pipe, &byte, 1, &written, &op);
-  if (!ok && GetLastError() == ERROR_IO_PENDING)
-    ok = GetOverlappedResult(w->pipe, &op, &written, TRUE);
-  if (!ok || written != 1) DisconnectNamedPipe(w->pipe);
+  AcquireSRWLockExclusive(&h->lock);
+  if (result != WAIT_OBJECT_0) w->id = -w->id;
+  w->link = &h->ready;
+  w->next = h->ready;
+  if (w->next) w->next->link = &w->next;
+  h->ready = w;
+  if (h->pipe) {
+    unsigned char byte = 1;
+    DWORD written;
+    OVERLAPPED op = {0};
+    /* Suppress IOCP delivery for this foreign OVERLAPPED. */
+    op.hEvent = (HANDLE)((ULONG_PTR)h->done | 1);
+    BOOL ok = WriteFile(h->pipe, &byte, 1, &written, &op);
+    if (!ok && GetLastError() == ERROR_IO_PENDING)
+      ok = GetOverlappedResult(h->pipe, &op, &written, TRUE);
+    if (!ok || written != 1) DisconnectNamedPipe(h->pipe);
+    h->pipe = NULL;
+  }
+  ReleaseSRWLockExclusive(&h->lock);
 }
 
-struct watch *mooncallback_async_watch(mooncallback_context *ctx, HANDLE pipe) {
+struct watch *mooncallback_async_watch(struct hub *h, mooncallback_context *ctx,
+                                       int64_t id) {
   HANDLE ready = mooncallback_wait_handle(ctx);
   if (!ready) return NULL;
-  struct watch *w = malloc(sizeof(*w));
+  struct watch *w = calloc(1, sizeof(*w));
   if (!w) return NULL;
-  w->pipe = pipe;
-  w->done = CreateEventW(NULL, TRUE, FALSE, NULL);
-  if (w->done) {
-    w->wait = CreateThreadpoolWait(notify, w, NULL);
-    if (w->wait) {
-      SetThreadpoolWait(w->wait, ready, NULL);
-      return w;
-    }
-    CloseHandle(w->done);
+  w->hub = h;
+  w->id = id;
+  w->wait = CreateThreadpoolWait(notify, w, NULL);
+  if (!w->wait) {
+    free(w);
+    return NULL;
   }
-  free(w);
-  return NULL;
+  SetThreadpoolWait(w->wait, ready, NULL);
+  return w;
 }
 
-void mooncallback_async_unwatch(struct watch *w) {
+static void unlink_ready(struct watch *w) {
+  if (!w->link) return;
+  *w->link = w->next;
+  if (w->next) w->next->link = w->link;
+  w->link = NULL;
+}
+
+void mooncallback_async_unwatch(struct hub *h, struct watch *w) {
   SetThreadpoolWait(w->wait, NULL, NULL);
   WaitForThreadpoolWaitCallbacks(w->wait, TRUE);
   CloseThreadpoolWait(w->wait);
-  CloseHandle(w->done);
+  AcquireSRWLockExclusive(&h->lock);
+  unlink_ready(w);
+  ReleaseSRWLockExclusive(&h->lock);
   free(w);
+}
+
+int64_t mooncallback_async_take(struct hub *h, HANDLE pipe) {
+  int64_t id = 0;
+  AcquireSRWLockExclusive(&h->lock);
+  if (h->ready) {
+    id = h->ready->id;
+    unlink_ready(h->ready);
+  } else {
+    h->pipe = pipe;
+  }
+  ReleaseSRWLockExclusive(&h->lock);
+  return id;
+}
+
+void mooncallback_async_disarm(struct hub *h) {
+  AcquireSRWLockExclusive(&h->lock);
+  h->pipe = NULL;
+  ReleaseSRWLockExclusive(&h->lock);
 }
 #else
-struct watch {
-  struct watch *next;
-  uint64_t id;
-  int fd, pipe;
+extern int mooncallback_poll_fd(mooncallback_context *ctx);
+
+struct hub {
+  pthread_mutex_t lock;
+  pthread_cond_t drained;
+  pthread_t thread;
+  int poller, stop, pipe, count, closing;
+  struct epoll_event events[64];
 };
 
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static struct watch *head;
-static uint64_t serial;
-static int poller = -1, stop;
-
-static void *dispatch(void *unused) {
-  (void)unused;
+/* Only serial numbers cross the thread boundary. An event already returned
+ * by epoll_wait may outlive both its lease and a reuse of the same fd. */
+static void *dispatch(void *arg) {
+  struct hub *h = arg;
   for (;;) {
-    struct epoll_event ev;
-    int rc = epoll_wait(poller, &ev, 1, -1);
-    if (rc < 0 && errno == EINTR) continue;
-    pthread_mutex_lock(&lock);
-    if (rc < 0) {
-      /* Fail outstanding reads and let the next registration start afresh. */
-      unsigned char error = 0;
-      while (head) {
-        while (write(head->pipe, &error, 1) < 0 && errno == EINTR) {}
-        close(head->fd);
-        head->fd = -1;
-        head = head->next;
+    int n = epoll_wait(h->poller, h->events, 64, -1);
+    if (n < 0 && errno == EINTR) continue;
+    pthread_mutex_lock(&h->lock);
+    if (!h->closing) {
+      h->count = n;
+      if (h->pipe >= 0) {
+        unsigned char byte = 1;
+        while (write(h->pipe, &byte, 1) < 0 && errno == EINTR) {}
+        h->pipe = -1;
       }
+      while (h->count && !h->closing)
+        pthread_cond_wait(&h->drained, &h->lock);
     }
-    if (!head) {
-      close(stop);
-      close(poller);
-      poller = -1;
-      pthread_mutex_unlock(&lock);
-      return NULL;
-    }
-    if (!ev.data.u64) {
-      eventfd_t n;
-      while (eventfd_read(stop, &n) < 0 && errno == EINTR) {}
-    } else {
-      /* An already dequeued event can race with cancellation and fd reuse. */
-      for (struct watch *w = head; w; w = w->next) {
-        if (w->id != ev.data.u64) continue;
-        unsigned char byte = !!(ev.events & EPOLLIN);
-        while (write(w->pipe, &byte, 1) < 0 && errno == EINTR) {}
-        break;
-      }
-    }
-    pthread_mutex_unlock(&lock);
+    int closing = h->closing;
+    pthread_mutex_unlock(&h->lock);
+    if (closing) return NULL;
   }
 }
 
-static int start_poller(void) {
-  poller = epoll_create1(EPOLL_CLOEXEC);
-  if (poller < 0) return -1;
-  stop = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-  if (stop >= 0) {
-    struct epoll_event ev = {.events = EPOLLIN};
-    pthread_t thread;
-    if (!epoll_ctl(poller, EPOLL_CTL_ADD, stop, &ev) &&
-        !pthread_create(&thread, NULL, dispatch, NULL)) {
-      pthread_detach(thread);
-      return 0;
-    }
-    close(stop);
+struct hub *mooncallback_async_open(void) {
+  struct hub *h = calloc(1, sizeof(*h));
+  if (!h) return NULL;
+  h->pipe = -1;
+  h->poller = epoll_create1(EPOLL_CLOEXEC);
+  if (h->poller < 0) goto fail;
+  h->stop = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+  if (h->stop < 0) goto close_poller;
+  struct epoll_event ev = {.events = EPOLLIN};
+  if (epoll_ctl(h->poller, EPOLL_CTL_ADD, h->stop, &ev) ||
+      pthread_mutex_init(&h->lock, NULL)) goto close_stop;
+  if (!pthread_cond_init(&h->drained, NULL)) {
+    if (!pthread_create(&h->thread, NULL, dispatch, h)) return h;
+    pthread_cond_destroy(&h->drained);
   }
-  close(poller);
-  poller = -1;
-  return -1;
-}
-
-static void stop_if_idle(void) {
-  if (!head && poller >= 0)
-    while (eventfd_write(stop, 1) < 0 && errno == EINTR) {}
-}
-
-struct watch *mooncallback_async_watch(mooncallback_context *ctx, int pipe) {
-  int ready = mooncallback_poll_fd(ctx);
-  if (ready < 0) return NULL;
-  struct watch *w = malloc(sizeof(*w));
-  if (!w) return NULL;
-  /* Separate registrations allow concurrent waits on the same eventfd. */
-  w->fd = fcntl(ready, F_DUPFD_CLOEXEC, 0);
-  if (w->fd >= 0) {
-    pthread_mutex_lock(&lock);
-    w->id = ++serial;
-    w->pipe = pipe;
-    struct epoll_event ev = {.events = EPOLLIN | EPOLLONESHOT, .data.u64 = w->id};
-    if ((poller >= 0 || !start_poller()) &&
-        !epoll_ctl(poller, EPOLL_CTL_ADD, w->fd, &ev)) {
-      w->next = head;
-      head = w;
-      pthread_mutex_unlock(&lock);
-      return w;
-    }
-    stop_if_idle();
-    pthread_mutex_unlock(&lock);
-    close(w->fd);
-  }
-  free(w);
+  pthread_mutex_destroy(&h->lock);
+close_stop:
+  close(h->stop);
+close_poller:
+  close(h->poller);
+fail:
+  free(h);
   return NULL;
 }
 
-void mooncallback_async_unwatch(struct watch *w) {
-  pthread_mutex_lock(&lock);
-  if (w->fd >= 0) {
-    struct watch **link = &head;
-    while (*link != w) link = &(*link)->next;
-    *link = w->next;
-    epoll_ctl(poller, EPOLL_CTL_DEL, w->fd, NULL);
-    close(w->fd);
-    stop_if_idle();
+void mooncallback_async_close(struct hub *h) {
+  pthread_mutex_lock(&h->lock);
+  h->closing = 1;
+  pthread_cond_signal(&h->drained);
+  pthread_mutex_unlock(&h->lock);
+  while (eventfd_write(h->stop, 1) < 0 && errno == EINTR) {}
+  pthread_join(h->thread, NULL);
+  pthread_cond_destroy(&h->drained);
+  pthread_mutex_destroy(&h->lock);
+  close(h->stop);
+  close(h->poller);
+  free(h);
+}
+
+mooncallback_context *mooncallback_async_watch(struct hub *h,
+                                              mooncallback_context *ctx,
+                                              int64_t id) {
+  int fd = mooncallback_poll_fd(ctx);
+  struct epoll_event ev = {.events = EPOLLIN | EPOLLONESHOT, .data.u64 = id};
+  if (fd < 0 || epoll_ctl(h->poller, EPOLL_CTL_ADD, fd, &ev)) return NULL;
+  return ctx;
+}
+
+void mooncallback_async_unwatch(struct hub *h, mooncallback_context *ctx) {
+  epoll_ctl(h->poller, EPOLL_CTL_DEL, mooncallback_poll_fd(ctx), NULL);
+}
+
+int64_t mooncallback_async_take(struct hub *h, int pipe) {
+  int64_t id = 0;
+  pthread_mutex_lock(&h->lock);
+  if (h->count < 0) {
+    id = -1;
+  } else if (h->count) {
+    struct epoll_event ev = h->events[--h->count];
+    id = (int64_t)ev.data.u64;
+    if (!(ev.events & EPOLLIN)) id = -id;
+    if (!h->count) pthread_cond_signal(&h->drained);
+  } else {
+    h->pipe = pipe;
   }
-  pthread_mutex_unlock(&lock);
-  free(w);
+  pthread_mutex_unlock(&h->lock);
+  return id;
+}
+
+void mooncallback_async_disarm(struct hub *h) {
+  pthread_mutex_lock(&h->lock);
+  h->pipe = -1;
+  pthread_mutex_unlock(&h->lock);
 }
 #endif
 
-int mooncallback_async_failed(struct watch *w) { return !w; }
+int mooncallback_async_failed(void *p) { return !p; }

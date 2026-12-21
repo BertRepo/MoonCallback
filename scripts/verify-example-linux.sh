@@ -68,7 +68,7 @@ case "$example" in
     check_c -pthread ../../extensions/async/watch.c
     # Bound a deadlock even if the event loop itself is blocked.
     runner=(timeout 120s)
-    "${runner[@]}" moon test ../../extensions/async --target native --target-dir "$out" -j 1
+    "${runner[@]}" moon test . ../../extensions/async --target native --target-dir "$out" -j 1
     ;;
   curl) check_c curl_adapter.c ;;
   sqlite)
