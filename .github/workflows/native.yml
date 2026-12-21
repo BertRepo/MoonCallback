@@ -8,9 +8,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install native SDK dependencies
-        run: sudo apt-get update && sudo apt-get install -y gcc g++ cmake libnanomsg-dev libsqlite3-dev libsdl2-dev libglib2.0-dev libcurl4-openssl-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y gcc g++ cmake python3-venv python3-dev libnanomsg-dev libsqlite3-dev libsdl2-dev libglib2.0-dev libcurl4-openssl-dev pkg-config
       - name: Install checksum-pinned isolated MoonBit RC1
         run: bash scripts/install-ci-toolchain.sh
       - name: MoonBit, independent consumer, native stress and ASan/UBSan
@@ -21,6 +21,13 @@ jobs:
         run: bash scripts/verify-abi-linux.sh
       - name: Install the native library and run C and Rust consumers
         run: bash bindings/verify.sh
+      - name: Build JAR and test JNI close races
+        run: bash bindings/java/verify.sh
+      - name: Install the Python wheel in an isolated environment
+        run: |
+          python3 -m venv _build/python-build
+          _build/python-build/bin/python -m pip install 'setuptools>=68' wheel
+          _build/python-build/bin/python bindings/python/verify.py
       - name: Shared SDL2 and GLib inbox
         run: bash scripts/verify-example-linux.sh mixed
       - name: Read SQLite samples in batches
@@ -41,6 +48,8 @@ jobs:
         run: |
           python3 examples/onnxruntime/download.py
           bash examples/onnxruntime/proof.sh
+      - name: Transfer tensors, run inference and check SQLite results
+        run: bash examples/pipeline/proof.sh
       - name: Async waits and cancellation
         run: |
           export MOON_HOME="$MOONCALLBACK_MOON_HOME"
@@ -56,7 +65,7 @@ jobs:
       MOON_CC: cl.exe
       RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -68,3 +77,5 @@ jobs:
         run: ./scripts/verify-native-windows.ps1
       - name: C++ and Rust worker lifetimes
         run: ./scripts/verify-bindings-windows.ps1
+      - name: Java JNI consumer
+        run: ./bindings/java/verify.cmd

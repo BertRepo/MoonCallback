@@ -16,3 +16,5 @@ gcc -std=c11 -Wall -Wextra -Werror -O2 -g -pthread mooncallback.c fixture/fixtur
 .tools/out/native-stress
 gcc -std=c11 -O1 -g -pthread -fno-omit-frame-pointer -fsanitize=address,undefined mooncallback.c fixture/fixture.c tests/native_stress.c -o .tools/out/native-asan
 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 .tools/out/native-asan
+gcc -std=c11 -O1 -g -pthread -fno-omit-frame-pointer -fsanitize=address,undefined mooncallback.c tests/cache.c -o .tools/out/cache-asan
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 .tools/out/cache-asan
