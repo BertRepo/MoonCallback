@@ -35,9 +35,11 @@ Use `mooncallback_post_latest` for progress. It replaces only a pending update f
 
 Native `mooncallback_close` prevents new subscriptions and producer leases. Drain accepted data before calling `Inbox::close`, which discards pending messages.
 
-`subscribe_limited(4, handler)` caps the backlog for one subscription at four messages. All subscriptions still share the byte budget. For batch transfers, `mooncallback_post_batch` reports the accepted prefix. On `MOONCALLBACK_FULL`, resume at the first unsent item after space becomes available.
+`subscribe_limited(4, handler, max_bytes=65536)` caps one subscription at four messages and 64 KiB within the shared budget. `Inbox::new(fair=true)` rotates ready sources after each event. FIFO is the default. For batch transfers, `mooncallback_post_batch` reports the accepted prefix. On `MOONCALLBACK_FULL`, resume at the first unsent item after space becomes available.
 
-The [async extension](https://github.com/BertRepo/MoonCallback/tree/main/extensions/async) waits for inbox readiness or a `Task` result. The [C and Rust bindings](https://github.com/BertRepo/MoonCallback/tree/main/bindings) also work without a MoonBit runtime.
+The [async extension](https://github.com/BertRepo/MoonCallback/tree/main/extensions/async) waits for inbox readiness or a `Task` result. On Linux, the [request extension](https://github.com/BertRepo/MoonCallback/tree/main/extensions/request) supports timed requests in either direction. The [C, Rust, Python and Java bindings](https://github.com/BertRepo/MoonCallback/tree/main/bindings) also work without a MoonBit runtime.
+
+For large payloads, use `subscribe_view` to read selected bytes during dispatch. Keep a copy with `copy(offset, len)` before returning. `Inbox::new(cache_bytes=4194304)` allows up to 4 MiB of idle event storage. Caching is off by default.
 
 ## Design references
 

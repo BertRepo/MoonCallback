@@ -36,7 +36,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify-bindings-
 
 C 端在发布上下文给工作线程前调用 `mooncallback_retain`，把三个参数保存在同一份原生状态中。注册失败也要清理。SDK 回调只调用 `mooncallback_post(ctx, id, generation, ptr, len)` 上报数据，返回 `MOONCALLBACK_ACCEPTED` 时复制已完成。只复制结构体会保留其中的指针地址，字符串和变长数组要先编码。回调线程不能持有 MoonBit 对象或执行 MoonBit 引用计数操作。
 
-同一个队列按持锁入队的顺序派发。多线程任务可能乱序完成。可以每个任务使用独立订阅，也可以在共享订阅的载荷中携带任务编号。`subscribe_typed` 的解码器返回 `None` 时计入 `decode_errors` 和 `discarded`，处理函数返回 `false` 时计入 `handler_errors` 和 `delivered`。`decode_u32_le` 保留 32 位位模式，返回带符号的 `Int32`。
+同一个队列默认按持锁入队的顺序派发。多线程任务可能乱序完成。可以每个任务使用独立订阅，也可以在共享订阅的载荷中携带任务编号。`subscribe_typed` 的解码器返回 `None` 时计入 `decode_errors` 和 `discarded`，处理函数返回 `false` 时计入 `handler_errors` 和 `delivered`。`decode_u32_le` 保留 32 位位模式，返回带符号的 `Int32`。
 
 `subscribe_once` 在第一条匹配消息进入回调前就撤销订阅，解码或处理失败也不会重试。进度消息请使用另一个订阅。`stats().active_subscriptions` 统计仍注册的处理函数数量，不能据此判断原生任务是否已结束。
 
@@ -69,11 +69,21 @@ C 端在发布上下文给工作线程前调用 `mooncallback_retain`，把三�
 
 ## 共用队列与批量传输
 
-`subscribe_limited(max_pending, handler)` 限制一个订阅的积压条数，参数必须为正。达到配额时，普通投递返回 `Full`，进度和完成通知仍可替换自己的待处理进度。配额不会预留字节，也不改变 FIFO 顺序。[SDL2 与 GLib](../examples/mixed/main.mbt) 用 5 个槽存放每条 4 字节的事件，把 SDL2 限制在 4 个槽，留一个给 GLib。
+`subscribe_limited(max_pending, handler)` 限制一个订阅的积压条数，参数必须为正。达到配额时，普通投递返回 `Full`，进度和完成通知仍可替换自己的待处理进度。可再传 `max_bytes=65536` 限制该订阅的待处理载荷。超过单个订阅的总预算返回 `Oversize`，替换进度只计算净增量。配额不预留容量。[SDL2 与 GLib](../examples/mixed/main.mbt) 用 5 个槽存放每条 4 字节的事件，把 SDL2 限制在 4 个槽，留一个给 GLib。
 
 `mooncallback_post_batch(ctx, messages, count, &accepted)` 在一次加锁期间按顺序复制消息，遇到第一条失败就停止。只有这一条计入拒绝次数。若 32 条记录只接收了 8 条，返回 `FULL` 后保留剩余数据，等有空间时从 `messages + 8` 继续。参见 [SQLite 读取循环](../examples/sqlite/samples.c)。原生消费者可以用 `mooncallback_pop_batch` 取回多个事件，逐一调用 `mooncallback_event_free`。MoonBit 仍用 `drain()`，以便回调期间的取消和关闭立即影响剩余消息。
 
 如果 SDK 允许指定输出地址，用 `mooncallback_event_alloc(len, &data)` 分配事件，填满 `len` 字节，再调用 `mooncallback_post_owned(ctx, id, generation, event)`。只有 `ACCEPTED` 会移交所有权。成功后不能再访问事件或 `data`，失败后由调用者决定重试或释放。这个 FIFO 接口省去原生入队时的复制，派发成 MoonBit `Bytes` 仍需复制。不能传入 SDK 自己分配的指针。
+
+`Inbox::new(fair=true)` 按来源首次有消息的顺序排队。每取一条，把该来源的其余消息整体移到末尾。即使每次 `drain` 只取一条，新来源也排在已经等待的来源后面。各来源内部保留顺序，进度替换会移到本来源末尾。按消息条数轮转无法保证每个处理函数的执行时间相同。依赖跨来源全局顺序时保留默认设置。
+
+## 读取大消息
+
+当回调只关心帧头时，使用 `inbox.subscribe_view`。`view.length` 是完整长度，`view.get(0)` 读取首字节，`view.copy(0, 16)` 只复制前 16 字节。下标越界、区间无效或回调已经返回时，这两个方法都返回 `None`。视图仅供所属线程在回调期间使用。常规 `subscribe` 提供可长期持有的 `Bytes`。
+
+反复接收大小相近的载荷时，`Inbox::new(cache_bytes=4194304)` 允许队列留存最多 4 MiB 空闲节点，默认关闭。预算包含节点头和已分配载荷容量，另计于排队字节数。缓存按容量分组，最多检查同组前四个节点，复用容量不超过本次长度的两倍。队列关闭时释放缓存。
+
+C 端用 `mooncallback_set_cache_limit(ctx, bytes)` 设置预算。持有有效队列引用时，`mooncallback_recycle(ctx, event)` 归还事件，缓存空间不足时自动释放。队列销毁后仍持有的事件用 `mooncallback_event_free` 释放。每个事件只能归还或释放一次。`mooncallback_counter` 的字段 5 和 6 分别表示缓存字节数和累计命中次数。
 
 ## 任务状态
 

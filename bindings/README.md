@@ -1,5 +1,7 @@
 # 独立使用原生队列
 
+[Python](python/README.md) 提供源码包和本机 wheel，[Java](java/README.md) 使用 JAR 与同平台 JNI 库。它们都可以独立创建队列。需要将 SDK 回调送进 MoonBit 应用时，参见[原生适配器](../docs/BINDINGS.md)。
+
 在仓库根目录执行 `bash bindings/verify.sh`。Linux 需要 CMake 3.15+、C 编译器、Make 和 Rust/Cargo 1.75+。脚本在临时前缀安装静态库，用 CTest 运行独立 C 应用，再离线构建并运行 Rust 应用。退出时清理临时目录。整个过程无需 MoonBit。
 
 ## 安装到专用前缀
