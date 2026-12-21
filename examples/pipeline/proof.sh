@@ -2,4 +2,4 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 bash build.sh
-python3 -B proof.py
+python3 -E -B proof.py

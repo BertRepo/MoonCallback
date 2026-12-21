@@ -28,19 +28,25 @@ def classify(source, database, stop=None):
         return subprocess.run([WORKER], env=env, capture_output=True, text=True, timeout=240)
 
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('source', type=Path)
-    parser.add_argument('database', type=Path)
-    parser.add_argument('--stop', type=Path, help='skip saving if this file exists before dispatch')
-    args = parser.parse_args()
-    result = classify(args.source, args.database, args.stop)
+def display(source, database, stop=None):
+    labels = (ASSETS / 'synset.txt').read_text(encoding='utf-8').splitlines()
+    if len(labels) != 1000 or not all(line.strip() for line in labels):
+        raise ValueError('Expected 1000 nonempty ImageNet labels')
+    result = classify(source, database, stop)
     if result.returncode:
         raise SystemExit(result.stderr + result.stdout)
     events = [json.loads(line) for line in result.stdout.splitlines()]
     if events[-1]['cancelled']:
         print('Cancelled before save')
     else:
-        labels = (ASSETS / 'synset.txt').read_text(encoding='utf-8').splitlines()
         for item in events[0]['top']:
             print(f"{item['score']:7.2%}  {labels[item['index']]}")
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('source', type=Path)
+    parser.add_argument('database', type=Path)
+    parser.add_argument('--stop', type=Path, help='skip saving if this file exists before dispatch')
+    args = parser.parse_args()
+    display(args.source, args.database, args.stop)
