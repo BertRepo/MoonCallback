@@ -26,7 +26,7 @@ jobs:
       - name: Install the Python wheel in an isolated environment
         run: |
           python3 -m venv _build/python-build
-          _build/python-build/bin/python -m pip install 'setuptools>=68' wheel
+          _build/python-build/bin/python -m pip install 'setuptools>=68' wheel build
           _build/python-build/bin/python bindings/python/verify.py
       - name: Shared SDL2 and GLib inbox
         run: bash scripts/verify-example-linux.sh mixed
@@ -42,6 +42,8 @@ jobs:
         run: bash scripts/verify-example-linux.sh glib
       - name: SDL foreign thread and owner pump
         run: bash scripts/verify-example-linux.sh sdl
+      - name: Bidirectional requests with cancellation and deadlines
+        run: bash scripts/verify-example-linux.sh request
       - name: Verify tasks
         run: bash scripts/verify-example-linux.sh tasks
       - name: ONNX Runtime RunAsync delivery and cancellation
