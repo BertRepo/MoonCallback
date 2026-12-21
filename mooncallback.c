@@ -40,7 +40,7 @@ struct mooncallback_event {
 };
 struct subscription {
   uint32_t generation, retired;
-  size_t pending, limit;
+  size_t pending, limit, bytes, byte_limit;
 };
 struct mooncallback_context {
   struct subscription *slots;
@@ -59,6 +59,7 @@ struct mooncallback_context {
 #endif
   size_t refs, items, bytes, max_items, max_bytes, max_message;
   int closed, managed;
+  uint32_t next_id;
   uint64_t accepted, rejected, coalesced;
   mooncallback_event *head, *tail;
   mooncallback_event **progress, *fallback;
@@ -282,7 +283,7 @@ static mooncallback_event **bucket(mooncallback_context *q, uint32_t id) {
   return &q->progress[id % q->buckets];
 }
 /* Only the MoonBit owner registers slots. Standalone C queues accept any id. */
-int mooncallback_mb_register(mooncallback_context *q, int id, int generation, int limit) {
+int mooncallback_mb_register_limits(mooncallback_context *q, int id, int generation, int limit, int bytes) {
   size_t index = (size_t)id;
   lock(&q->mu);
   if (q->closed || index >= SIZE_MAX / sizeof(*q->slots) / 2) {
@@ -305,9 +306,13 @@ int mooncallback_mb_register(mooncallback_context *q, int id, int generation, in
     slot->retired = slot->generation;
   slot->generation = (uint32_t)generation;
   slot->limit = (size_t)limit;
-  slot->pending = 0;
+  slot->pending = slot->bytes = 0;
+  slot->byte_limit = bytes ? (size_t)bytes : q->max_bytes;
   unlock(&q->mu);
   return 1;
+}
+int mooncallback_mb_register(mooncallback_context *q, int id, int generation, int limit) {
+  return mooncallback_mb_register_limits(q, id, generation, limit, 0);
 }
 static void unlink_event(mooncallback_context *q, mooncallback_event *e) {
   if (e->latest) {
@@ -325,8 +330,10 @@ static void unlink_event(mooncallback_context *q, mooncallback_event *e) {
   else
     q->tail = e->prev;
   if (e->id < q->slot_count && q->slots[e->id].generation == e->generation &&
-      q->slots[e->id].limit)
+      q->slots[e->id].limit) {
     q->slots[e->id].pending--;
+    q->slots[e->id].bytes -= e->len;
+  }
   q->items--;
   q->bytes -= e->len;
 }
@@ -349,7 +356,10 @@ static mooncallback_result enqueue(mooncallback_context *q, uint32_t id, uint32_
     return MOONCALLBACK_INVALID;
   if (len > q->max_message || len > q->max_bytes || len > SIZE_MAX - sizeof(*e))
     return MOONCALLBACK_OVERSIZE;
-  int at_limit = limited && slot->pending >= slot->limit;
+  if (limited && len > slot->byte_limit)
+    return MOONCALLBACK_OVERSIZE;
+  size_t available = limited ? slot->byte_limit - slot->bytes : q->max_bytes;
+  int at_limit = limited && (slot->pending >= slot->limit || len > available);
   int full = at_limit || q->items >= q->max_items || len > q->max_bytes - q->bytes;
   if (mode == LATEST && !q->progress) {
     q->buckets = q->max_items < 4096 ? q->max_items : 4096;
@@ -365,6 +375,7 @@ static mooncallback_result enqueue(mooncallback_context *q, uint32_t id, uint32_
         break;
   }
   if ((!old && (at_limit || q->items >= q->max_items)) ||
+      (limited && len > available + (old ? old->len : 0)) ||
       len > q->max_bytes - q->bytes + (old ? old->len : 0))
     return MOONCALLBACK_FULL;
 
@@ -399,8 +410,10 @@ static mooncallback_result enqueue(mooncallback_context *q, uint32_t id, uint32_
   else
     q->head = e;
   q->tail = e;
-  if (limited)
+  if (limited) {
     slot->pending++;
+    slot->bytes += len;
+  }
   q->items++;
   q->bytes += len;
   q->accepted++;
@@ -568,6 +581,26 @@ size_t mooncallback_pop_batch(mooncallback_context *q, mooncallback_event **even
     set_ready(q, 0);
   unlock(&q->mu);
   return n;
+}
+/* Owner opt-in. Unsigned distance wraps around to the lowest waiting id.
+ * Keep the first match for each id, including across generation changes. */
+mooncallback_event *mooncallback_mb_pop_fair(mooncallback_context *q) {
+  lock(&q->mu);
+  mooncallback_event *best = q->head;
+  for (mooncallback_event *e = best; e; e = e->next) {
+    if (e->id - q->next_id < best->id - q->next_id)
+      best = e;
+    if (best->id == q->next_id)
+      break;
+  }
+  if (best) {
+    q->next_id = best->id + 1;
+    unlink_event(q, best);
+    if (!q->head && !q->closed)
+      set_ready(q, 0);
+  }
+  unlock(&q->mu);
+  return best;
 }
 mooncallback_event *mooncallback_pop(mooncallback_context *q) {
   mooncallback_event *event = NULL;

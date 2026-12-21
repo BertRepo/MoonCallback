@@ -22,6 +22,9 @@ extern "C" fn raw_close(p : Context) -> Unit = "mooncallback_close"
 extern "C" fn raw_release(p : Context) -> Unit = "mooncallback_release"
 
 ///|
+extern "C" fn raw_pop_fair(p : Context) -> Event = "mooncallback_mb_pop_fair"
+
+///|
 extern "C" fn raw_pop(p : Context) -> Event = "mooncallback_pop"
 
 ///|
@@ -110,4 +113,5 @@ extern "C" fn raw_register(
   id : Int32,
   generation : Int32,
   limit : Int32,
-) -> Bool = "mooncallback_mb_register"
+  bytes : Int32,
+) -> Bool = "mooncallback_mb_register_limits"

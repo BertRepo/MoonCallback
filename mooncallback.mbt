@@ -100,6 +100,7 @@ struct Slot {
 pub struct Inbox {
   priv identity : InboxIdentity
   priv context : Context
+  priv fair : Bool
   priv caching : Bool
   priv slots : Array[Slot]
   priv free_ids : Array[Int32]
@@ -118,6 +119,7 @@ pub fn Inbox::new(
   items~ : Int32 = 256,
   bytes~ : Int32 = 8388608,
   max_message~ : Int32 = 1048576,
+  fair~ : Bool = false,
   cache_bytes~ : Int32 = 0,
 ) -> Inbox? {
   if cache_bytes < 0 {
@@ -131,6 +133,7 @@ pub fn Inbox::new(
     raw_cache(context, cache_bytes)
   }
   Some({
+    fair,
     caching: cache_bytes > 0,
     context,
     identity: { marker: Ref(false), },
@@ -156,16 +159,17 @@ pub fn Inbox::subscribe(
 }
 
 ///|
-/// Limit pending messages for this subscription. The inbox byte limit is shared.
+/// Limit pending messages for this subscription. Both the subscription and the shared inbox limits apply.
 pub fn Inbox::subscribe_limited(
   self : Inbox,
   max_pending : Int32,
+  max_bytes~ : Int32 = 2147483647,
   handler : (Bytes) -> DispatchResult,
 ) -> Subscription? {
-  if max_pending <= 0 {
+  if max_pending <= 0 || max_bytes <= 0 {
     return None
   }
-  self.register(max_pending, Copy(handler))
+  self.register(max_pending, Copy(handler), max_bytes~)
 }
 
 ///|
@@ -181,6 +185,7 @@ fn Inbox::register(
   self : Inbox,
   limit : Int32,
   handler : Handler,
+  max_bytes~ : Int32 = 0,
 ) -> Subscription? {
   if self.closed {
     return None
@@ -188,7 +193,7 @@ fn Inbox::register(
   let id = self.free_ids.last().unwrap_or(self.slots.length())
   let fresh = id == self.slots.length()
   let generation = if fresh { 1 } else { self.slots[id].generation + 1 }
-  if !raw_register(self.context, id, generation, limit) {
+  if !raw_register(self.context, id, generation, limit, max_bytes) {
     return None
   }
   let slot : Slot = { once: false, generation, handler: Some(handler), }
@@ -507,7 +512,11 @@ pub fn Inbox::drain(
   let mut bytes = 0
   // Soft byte budget: one event may exceed remaining bytes, ensuring progress.
   while count < max_events && bytes < max_bytes && !self.closed {
-    let event = raw_pop(self.context)
+    let event = if self.fair {
+      raw_pop_fair(self.context)
+    } else {
+      raw_pop(self.context)
+    }
     if event_null(event) {
       break
     }

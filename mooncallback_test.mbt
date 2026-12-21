@@ -375,3 +375,51 @@ test "borrowed payload expires before its node can be reused" {
   assert_true(q.dispose())
   assert_true(saved.val.unwrap().copy(0, 0) is None)
 }
+
+///|
+test "round robin survives drain budgets, cancellation and id reuse" {
+  let q = @mooncallback.Inbox::new(fair=true).unwrap()
+  let seen = []
+  let add = fn(b : Bytes) {
+    seen.push(b)
+    @mooncallback.Delivered
+  }
+  let a = q.subscribe(add).unwrap()
+  let b = q.subscribe(add).unwrap()
+  let c = q.subscribe(add).unwrap()
+  for v in [b"a", b"aa", b"aaa"] {
+    assert_eq(q.post(a, v), 0)
+  }
+  assert_eq(q.post(b, b"b"), 0)
+  assert_eq(q.post(c, b"c"), 0)
+  ignore(q.drain(max_events=1))
+  ignore(q.drain(max_bytes=1))
+  ignore(q.cancel_and_discard(b))
+  let d = q.subscribe(add).unwrap()
+  assert_eq(q.post(d, b"d"), 0)
+  ignore(q.drain())
+  assert_eq(seen, [b"a", b"b", b"c", b"aa", b"d", b"aaa"])
+  assert_true(q.dispose())
+}
+
+///|
+test "byte quota charges replacements only for their net change" {
+  let q = @mooncallback.Inbox::new(bytes=10, cache_bytes=1024).unwrap()
+  let add = fn(_ : Bytes) { @mooncallback.Delivered }
+  let a = q.subscribe_limited(8, add, max_bytes=5).unwrap()
+  let b = q.subscribe(add).unwrap()
+  assert_eq(q.post(a, b"123456"), 2)
+  assert_eq(q.post(a, b"abc"), 0)
+  assert_true(q.try_post_latest(a, b"12") is @mooncallback.Accepted)
+  assert_true(q.try_post_latest(a, b"123") is @mooncallback.Full)
+  assert_eq(q.post(a, b"a"), 1)
+  assert_eq(q.post(b, b"12345"), 0)
+  assert_true(q.try_post_final(a, b"1") is @mooncallback.Accepted)
+  assert_eq(q.post(a, b"a"), 0)
+  ignore(q.cancel_and_discard(a))
+  let c = q.subscribe_limited(1, add, max_bytes=5).unwrap()
+  assert_eq(q.post(c, b"12345"), 0)
+  ignore(q.drain())
+  assert_eq(q.post(c, b"12345"), 0)
+  assert_true(q.dispose())
+}
