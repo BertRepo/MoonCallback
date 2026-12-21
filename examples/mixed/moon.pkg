@@ -1,0 +1,10 @@
+import {
+  "mooncallback/mooncallback" @notify,
+}
+
+pkgtype(kind: "executable")
+
+options(
+  "native-stub": [ "mixed.c" ],
+  link: { "native": { "cc-link-flags": "-lSDL2 -lglib-2.0" } },
+)
