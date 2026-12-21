@@ -37,7 +37,8 @@ typedef struct mooncallback_message {
   size_t len;
 } mooncallback_message;
 /* FIFO. The accepted prefix is copied under one lock. On error only the
- * first rejected item counts as rejected. Retry from messages + *accepted.
+ * first rejected item counts as rejected. On FULL, drain before
+ * retrying from messages + *accepted. Never retry a cancelled token.
  * accepted is required, messages may be NULL only for an empty batch. */
 mooncallback_result mooncallback_post_batch(mooncallback_context *ctx,
     const mooncallback_message *messages, size_t count, size_t *accepted);

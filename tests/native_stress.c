@@ -425,6 +425,41 @@ static void test_latest_stress(void) {
 int nn_close(int socket);
 int nn_close(int socket) { return socket; }
 
+extern mooncallback_context *mooncallback_mb_create(int, int, int);
+extern int mooncallback_mb_register(mooncallback_context *, int, int, int);
+extern uint64_t mooncallback_mb_discard(mooncallback_context *, int, int);
+
+static THREAD_FN post_until_cancelled(void *arg) {
+  mooncallback_message pair[] = {{0, 1, "a", 1}, {0, 1, "b", 1}};
+  for (;;) {
+    size_t n;
+    mooncallback_result rc = mooncallback_post_batch(arg, pair, 2, &n);
+    if (rc == MOONCALLBACK_CANCELLED) {
+      assert(n == 0);
+      return 0;
+    }
+    assert(rc == MOONCALLBACK_FULL && n <= 1);
+  }
+}
+
+static void test_retirement(void) {
+  mooncallback_context *q = mooncallback_mb_create(1, 1, 1);
+  assert(q && mooncallback_post(q, 0, 1, "x", 1) == MOONCALLBACK_INVALID);
+  assert(mooncallback_mb_register(q, 0, 1, 1));
+  assert(mooncallback_post(q, 0, 2, "x", 1) == MOONCALLBACK_INVALID);
+  test_thread worker = launch(post_until_cancelled, q);
+  assert(mooncallback_wait(q, 5000) == 1);
+  assert(mooncallback_mb_discard(q, 0, 1) == 1);
+  assert(mooncallback_mb_register(q, 0, 2, 1));
+  mooncallback_message next = {0, 2, "y", 1};
+  assert(mooncallback_post_batch(q, &next, 1, &next.len) == MOONCALLBACK_ACCEPTED);
+  join(worker);
+  mooncallback_event *e = mooncallback_pop(q);
+  assert(e && mooncallback_event_generation(e) == 2 && mooncallback_event_length(e) == 1);
+  mooncallback_event_free(e);
+  mooncallback_release(q);
+}
+
 static void test_batch(void) {
   mooncallback_context *q = mooncallback_create(2, 8, 4);
   mooncallback_message batch[] = {{1, 2, "a", 1}, {2, 3, NULL, 0}, {3, 4, "xyz", 3}};
@@ -457,6 +492,7 @@ static void test_batch(void) {
 int main(void) {
   int i, round;
   assert(nn_close(42) == 42);
+  test_retirement();
   test_batch();
   test_latest();
   test_latest_stress();

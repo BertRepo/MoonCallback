@@ -58,7 +58,7 @@ struct mooncallback_context {
   int ready;
 #endif
   size_t refs, items, bytes, max_items, max_bytes, max_message;
-  int closed;
+  int closed, managed;
   uint64_t accepted, rejected, coalesced;
   mooncallback_event *head, *tail;
   mooncallback_event **progress, *fallback;
@@ -277,6 +277,8 @@ static mooncallback_result enqueue(mooncallback_context *q, uint32_t id, uint32_
   if (q->closed)
     return MOONCALLBACK_CLOSED;
   struct subscription *slot = id < q->slot_count ? &q->slots[id] : NULL;
+  if (q->managed && (!slot || !generation || generation > slot->generation))
+    return MOONCALLBACK_INVALID;
   if (slot && slot->retired && generation <= slot->retired)
     return MOONCALLBACK_CANCELLED;
   int limited = slot && slot->limit && generation == slot->generation;
@@ -365,9 +367,10 @@ mooncallback_result mooncallback_post_batch(mooncallback_context *q,
   size_t i;
   if (!accepted)
     return MOONCALLBACK_INVALID;
-  *accepted = 0;
-  if (count && !messages)
+  if (count && !messages) {
+    *accepted = 0;
     return MOONCALLBACK_INVALID;
+  }
   lock(&q->mu);
   for (i = 0; i < count; i++) {
     const mooncallback_message *m = &messages[i];
@@ -505,7 +508,10 @@ uint64_t mooncallback_counter(mooncallback_context *q, int field) {
 }
 /* Owner-only scalar FFI helpers avoid exposing platform size_t to MoonBit. */
 mooncallback_context *mooncallback_mb_create(int a, int b, int c) {
-  return a > 0 && b > 0 && c > 0 ? mooncallback_create(a, b, c) : NULL;
+  mooncallback_context *q = a > 0 && b > 0 && c > 0 ? mooncallback_create(a, b, c) : NULL;
+  if (q)
+    q->managed = 1;
+  return q;
 }
 int mooncallback_is_null(void *p) { return p == NULL; }
 uint64_t mooncallback_mb_discard(mooncallback_context *q, int id, int generation) {
